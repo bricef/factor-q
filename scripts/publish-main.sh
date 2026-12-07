@@ -7,16 +7,21 @@
 #
 # Upload first, then move `main-latest` (#1184):
 #
-# 1. Delete any draft an earlier run left behind. A cancelled run never
-#    cleans up: the runner signals only the step's own shell, not `just`
-#    or this script, and SIGKILLs what is left at the end of the job. The
-#    workflow's concurrency group runs one publisher at a time, so a draft
-#    found here is never another run's live upload.
-# 2. Upload the bundle into a draft release. A draft makes no tag and
-#    nothing fetches it, so the published `main-latest` stays as it was.
-#    If the upload fails, the draft is deleted on the way out.
+# 1. Delete every `main-latest-next-*` draft, before this run's own
+#    exists, so never this run's. A cancelled run never cleans up: the runner signals only the step's own
+#    shell, not `just` or this script, and SIGKILLs what is left at the
+#    end of the job. A failed listing ends the run; it is not "no drafts".
+#    The workflow's concurrency group runs one publisher at a time. If two
+#    runs do overlap (a manual `just publish-main` while CI publishes),
+#    this can delete the other run's draft, and that run then fails; it
+#    never publishes a draft that is not its own.
+# 2. Upload the bundle into this run's draft, named for the commit and a
+#    random nonce. A draft makes no tag and nothing fetches it, so the
+#    published `main-latest` stays as it was. If the upload fails, the
+#    draft is deleted on the way out.
 # 3. Swap. Check for the old release and tag, then delete them, then
-#    publish the draft as `main-latest` at <sha>, which creates the tag
+#    publish this run's draft, by its own name, as `main-latest` at <sha>,
+#    which creates the tag
 #    there. Only "it is not there" is an answer: any other failure ends
 #    the run, before anything is deleted if it can. Once deleting starts
 #    the draft is kept whatever happens, since it holds every asset and
@@ -41,7 +46,7 @@ set -euo pipefail
 sha="${1:?usage: publish-main.sh <sha>}"
 root="${FQ_REPO_ROOT:-$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)}"
 cd "$root"
-draft=main-latest-next
+draft="main-latest-next-${sha:0:12}-$(od -An -N8 -tx1 /dev/urandom | tr -d ' \n')"
 retry_seconds="${FQ_PUBLISH_RETRY_SECONDS:-10}"
 
 # Whether a release exists, published or as a draft under that name.
@@ -67,7 +72,12 @@ tag_exists() {
 }
 
 # 1. Leftover drafts.
-while release_exists "$draft"; do gh release delete "$draft" --yes; done
+drafts="$(gh release list --limit 1000 --json tagName,isDraft --jq '.[] | select(.isDraft) | .tagName')"
+while read -r name; do
+    if [[ "$name" == main-latest-next-* ]]; then
+        gh release delete "$name" --yes
+    fi
+done <<< "$drafts"
 
 # 2. Upload.
 trap 'gh release delete "$draft" --yes >/dev/null 2>&1 || true' EXIT
