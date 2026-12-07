@@ -62,6 +62,10 @@ mod lost_sampling_failure;
 // carries, on the harness of the lost failure (issue 1169).
 mod dropped_kept;
 
+// A model's answer too large for the broker: its `llm.response` goes out
+// without its parts, carrying its cost, before the run ends (issue 1017).
+mod refused_response;
+
 /// Issue #9 precedence, checked at the boundary the runner uses to
 /// fill `AgentConfig.max_iterations`: per-agent override (if the
 /// definition sets one) wins; otherwise the daemon config default

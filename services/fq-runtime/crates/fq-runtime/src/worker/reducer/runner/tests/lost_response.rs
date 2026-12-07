@@ -683,7 +683,10 @@ async fn a_row_without_the_calls_own_response_publishes_none() {
 /// it before it publishes it, and ends the run on the refusal's `failed`,
 /// as the live run would have ended (#828), instead of returning the
 /// refusal and leaving the run in flight for every start to refuse again.
-/// That `failed` carries the run's totals.
+/// Before that `failed`, as the live run would, it publishes the response
+/// less its parts, which carries the call's usage and cost (issue 1017),
+/// and the `failed` chains on from it. That `failed` carries the run's
+/// totals, and the cost reports count the call once.
 #[tokio::test]
 async fn a_lost_response_too_large_for_the_broker_ends_the_run_on_the_refusal() {
     const LIMIT: usize = 64 * 1024;
@@ -713,16 +716,46 @@ async fn a_lost_response_too_large_for_the_broker_ends_the_run_on_the_refusal() 
         "the resume ends on the refusal: {resumed:?}"
     );
     let events = world.sink.events();
+    let lost = world.sink.refused()[0].clone();
+    let copies = super::refused_response::copies_in_its_place(&events, &lost, LIMIT);
     let kinds: Vec<&str> = events[from..]
         .iter()
         .map(|event| event.payload.event_type())
         .collect();
     assert_eq!(
         kinds,
-        ["failed", "invocation_archived"],
+        ["llm_response", "failed", "invocation_archived"],
         "the resume's events"
     );
-    let EventPayload::Failed(failed) = &events[from].payload else {
+    assert_eq!(
+        events[from].envelope.event_id, copies[0].envelope.event_id,
+        "the resume opens on the response less its parts"
+    );
+    assert_eq!(
+        events[from + 1].envelope.parent_event_id,
+        Some(copies[0].envelope.event_id),
+        "the failed chains on from it"
+    );
+    let projection = ProjectionStore::open(&world.dir.path().join("projection.db"))
+        .await
+        .unwrap();
+    for (seq, event) in events.iter().enumerate() {
+        projection
+            .insert_event(event, Some(seq as u64))
+            .await
+            .unwrap();
+    }
+    let run = projection
+        .cost_of_invocation(&world.invocation_id().to_string())
+        .await
+        .unwrap()
+        .expect("the run's cost is on record");
+    assert!(
+        (run.total_cost - cost_of(usage(CALLS[0].0, CALLS[0].1))).abs() < 1e-12
+            && run.event_count == 1,
+        "the call's cost, once: {run:?}"
+    );
+    let EventPayload::Failed(failed) = &events[from + 1].payload else {
         unreachable!()
     };
     assert!(
