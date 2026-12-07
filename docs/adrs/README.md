@@ -100,6 +100,7 @@ built: [`design/committed/` vs `design/aspirational/`](../design/README.md).
 | [0008](draft/0008-extension-model.md) | Extension and plugin model |
 | [0025](draft/0025-storage-gc-observability.md) | Storage GC observability |
 | [0037](draft/0037-isolation-sequenced-after-graph-execution.md) | Isolation is sequenced after the first graph-execution pass: the two-node vertical (#414) is built on the phase-1 sandbox, no substrate work (#208, #209) is built standalone before a dedicated design session, credential scoping (#904, #402) is not held, and the session opens once #414 has merged and run one real issue on dogfood — a dated hold with a named exit |
+| [0039](draft/0039-edge-tokens-expire-refresh-and-revoke.md) | Edge tokens expire, refresh themselves while in use, and can be revoked: every block carries a stable random id, an issue time and an expiry; the admin token lives 30 days and the daemon renews it in the host file; attenuations live 24 hours by default under a 7-day ceiling; a client whose token is due is handed a refreshed one in the connection preamble; revocations live in the control-plane store, and a restore carries them across; refines [ADR-0031](accepted/0031-daemon-cli-split.md) Appendix A |
 
 ## Related guides
 
