@@ -3,6 +3,8 @@
 
 use std::time::Duration;
 
+mod kept;
+
 use super::*;
 use fq_runtime::control_plane::CoordinationConsumer;
 use fq_runtime::control_plane::ownership::RowState;
@@ -10,6 +12,37 @@ use fq_runtime::control_plane::store::{ArchiveState, EndedBy, MoveFacts, OwnerSt
 
 /// 2026-01-02T03:04:05Z.
 const T: i64 = 1_767_323_045_000;
+
+/// The daemon's projection, control-plane and worker stores under `paths`.
+/// Opened here, in the sibling test file the store-open gate
+/// (`tests/store_open_gate.rs`) knows as a fixture, for the test modules
+/// below it too.
+async fn the_daemons_stores(
+    paths: &fq_runtime::db::RuntimeDbPaths,
+) -> (
+    Arc<fq_runtime::control_plane::projection::ProjectionStore>,
+    Arc<fq_runtime::control_plane::store::ControlPlaneStore>,
+    Arc<fq_runtime::WorkerStore>,
+) {
+    (
+        Arc::new(a_projection(&paths.projection).await),
+        Arc::new(
+            fq_runtime::control_plane::store::ControlPlaneStore::open(&paths.control_plane)
+                .await
+                .unwrap(),
+        ),
+        Arc::new(fq_runtime::WorkerStore::open(&paths.worker).await.unwrap()),
+    )
+}
+
+/// A projection store at `path`.
+async fn a_projection(
+    path: &std::path::Path,
+) -> fq_runtime::control_plane::projection::ProjectionStore {
+    fq_runtime::control_plane::projection::ProjectionStore::open(path)
+        .await
+        .unwrap()
+}
 
 /// A runner that drives the run at the first answer, and has let it go by
 /// the second: the run ended in between.
