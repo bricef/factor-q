@@ -35,23 +35,22 @@ The active track is **production readiness**, set out in the
 [2026-09-03 review](docs/reviews/2026-09-03-production-readiness-review.md)
 as six phases, numbered 0 to 5. Phases 0 and 1 were finished in September
 2026, before the project used milestones for this track. Phase 2 was
-finished on 2026-11-21. The first tagged release comes next. What follows
-it is the maintainer's call and is not decided.
+finished on 2026-11-21, and the first tagged release, `v0.0.1`, was
+published on 2026-11-26. The next milestone is `v0.1.0`, decided on
+2026-12-07: the rest of Phase 4. After it, the proving run (Phase 5) runs
+on `v0.1.0`, and the graph executor's two-node vertical is expected next.
 
 | Milestone | State | Comes after |
 |---|---|---|
-| [Production readiness, Phase 2](#production-readiness-phase-2-the-record-is-trustworthy) | Finished 2026-11-21 | Phases 0 and 1 (done) |
-| [v0.0.1](#v001-first-tagged-release) | Reached 2026-11-26 | Phase 2 and the review of open bugs (both done) |
-| [Production readiness, Phase 3](#production-readiness-phase-3-bounded-growth-and-operable-state) | Not started, not scheduled | Not decided |
+| [v0.1.0](#v010-safe-to-run-safe-to-upgrade) | Open, decided 2026-12-07 | `v0.0.1` (reached 2026-11-26) |
+| [Production readiness, Phase 3](#production-readiness-phase-3-bounded-growth-and-operable-state) | Not started, not scheduled | Not decided; growth is measured during the proving run on `v0.1.0` |
 | [M1 Net zero](#m1-net-zero-loop-instrumentation-and-reliability) | In progress | M0 (met 2026-07-20) |
 | [Storage M3–M5](#storage-m3m5-extraction-embedding-service-wiring) | Parked | Not decided |
 | [Security, isolation and guardrails](#security-isolation-and-guardrails) | Parked | Not decided |
 | [Beta gate](#beta-gate) | Standing gate | Nothing; it fills as alpha goes on |
 
-Three milestones have been [reached](#reached) and one
-[retired](#retired). Phase 2 is finished, but its GitHub milestone is still
-open, so it stays under [Open milestones](#open-milestones) until it is
-closed there. Some planned work has
+Five milestones have been [reached](#reached), most recently Phase 2 and
+`v0.0.1`, and one has been [retired](#retired). Some planned work has
 [no milestone yet](#planned-with-no-milestone-yet).
 
 One name is used for two things. "Phase 2" in this file means Phase 2 of
@@ -62,85 +61,68 @@ and the Memory and Skills services after it.
 
 ## Open milestones
 
-### Production readiness, Phase 2: the record is trustworthy
+### v0.1.0: safe to run, safe to upgrade
 
-[GitHub milestone](https://github.com/bricef/factor-q/milestone/9)
+[GitHub milestone](https://github.com/bricef/factor-q/milestone/12)
 
-**Purpose.** What the event log, the write-ahead log and the stores say
-happened is what happened. Phases 0 and 1 made the daemon safe to leave
-running and hard to wedge. This phase is about the record it keeps: an
-outcome that is decided is never lost, a trigger starts its work once, a
-resumed run replays what it should, one oversized result cannot stop an
-invocation or its archive, and a store is never left half-upgraded.
+**Purpose.** The second tagged release, and the one the proving run uses.
+`v0.0.1` was the first run of the release machinery and promised nothing
+beyond pre-alpha. `v0.1.0` is meant to be safe to run and safe to
+upgrade: its edge tokens expire, an upgrade that changes a store schema
+cannot wedge an instance that deploys itself, what a release publishes is
+complete, pinned and attested, and no open issue loses a spend figure.
 
-**Where it comes from.** Phase 2 of the
+**Where it comes from.** Phase 4 of the
 [production-readiness review](docs/reviews/2026-09-03-production-readiness-review.md),
-ten items. The work found more than the review listed, and those findings
-were added as they were confirmed: serialised schema migrations for both
-stores, the gaps the exactly-once design record leaves open, a drain that
-could lose a trigger, and the size of the archive event. One item, sending
-only the new part of the conversation in each `llm.request`, was deferred
-to Phase 3 by decision.
+release engineering, which ends by cutting `v0.1.0`. The maintainer
+decided its scope on 2026-12-07, and folded in the deploy and upgrade
+issues and the open issues that lose or misreport a spend figure, by his
+rule that no spend figure is lost. As decided, it holds:
 
-**Reached when** every issue in the milestone is closed and these hold on
-`main`:
+- [#404](https://github.com/bricef/factor-q/issues/404): edge tokens
+  expire and can be revoked. It waits on the maintainer's decision on the
+  default lifetimes and on where revocations are kept.
+- [#752](https://github.com/bricef/factor-q/issues/752),
+  [#1150](https://github.com/bricef/factor-q/issues/1150) and
+  [#1151](https://github.com/bricef/factor-q/issues/1151): an upgrade that
+  changes a store schema is safe on an instance that deploys itself, a
+  rollback cannot wedge it, and the store records what each schema step
+  changed. The first waits on the maintainer's choice of option.
+- [#1183](https://github.com/bricef/factor-q/issues/1183): a tagged
+  release publishes container images, and the dogfood instance can deploy
+  a release tag. Today it can deploy only `main`.
+- [#1184](https://github.com/bricef/factor-q/issues/1184): workflow
+  actions pinned by commit, and release provenance.
+- [#1185](https://github.com/bricef/factor-q/issues/1185): the dashboard
+  and the adapters in the release bundle.
+- [#1017](https://github.com/bricef/factor-q/issues/1017),
+  [#1167](https://github.com/bricef/factor-q/issues/1167),
+  [#1169](https://github.com/bricef/factor-q/issues/1169) and
+  [#1176](https://github.com/bricef/factor-q/issues/1176): the open issues
+  that lose or misreport a spend figure.
 
-- crash tests for a lost `completed` publish, a resume after sampling, and
-  an oversized tool output, all green;
-- both July 2026 incidents replayed against a real broker, green
-  (`tests/july_incident_replay.rs`);
-- the dependency audit green, on every merge and on the daily run.
+Three of the review's other Phase 4 items were done earlier: the release
+build from the tested lockfile (`--locked`) shipped with `v0.0.1`, the
+container image fixes came with the compose stack in September 2026
+([PR #588](https://github.com/bricef/factor-q/pull/588)), and the written
+security posture is [SECURITY.md](SECURITY.md)
+([#401](https://github.com/bricef/factor-q/issues/401)). The GitHub
+milestone holds the current list of issues.
 
-The running history, the decisions and the exit criteria as amended are in
-the comments on [#410](https://github.com/bricef/factor-q/issues/410).
+**Reached when** `v0.1.0` is tagged, installed from binaries on a host
+that never had the source, with the smoke suite passing there, and
+published. This is the review's exit for Phase 4.
 
-**State.** Finished. Its last issue closed on 2026-11-21, and every one of
-its 46 issues is closed. The milestone is still open on GitHub. What the
-phase changed, and what it leaves open, is in
-[STATUS.md](STATUS.md#production-readiness-phase-2-what-it-changed).
+**State.** Open since 2026-12-07. Two of its issues,
+[#404](https://github.com/bricef/factor-q/issues/404) and
+[#752](https://github.com/bricef/factor-q/issues/752), wait on a decision
+from the maintainer before they can be built.
 
-**What it held back.** The review parked the storage track, Memory and
-Skills, the multi-node work and container isolation until this phase was
-done, because none of them makes the record harder to lose. The one
-exception it named is the egress proxy, as the first item after this
-phase. None of them is scheduled yet: what follows the first tagged
-release is the maintainer's call.
-
-### v0.0.1: first tagged release
-
-[GitHub milestone](https://github.com/bricef/factor-q/milestone/11)
-
-**Purpose.** The first release cut from a tag. Before it, the only
-published artefacts were the rolling `main-latest` builds, and the release
-workflow had never run.
-
-**Where it comes from.** The maintainer's stated next steps after Phase 2,
-recorded on 2026-11-12. Two steps, in order: review every open bug for
-whether it still describes the code after Phase 2, then mint the tag.
-
-**Reached when** `v0.0.1` exists as a tagged release built by
-`release.yml`.
-
-**State.** Reached on 2026-11-26: [`v0.0.1`](https://github.com/bricef/factor-q/releases/tag/v0.0.1) was tagged at `bba392cd`, built by
-`release.yml` on its first run for three platforms, installed with
-`install.sh` on a fresh container that never had the source, where the
-smoke suite passed, and published.
-
-Both steps were done in order. On 2026-11-25, 76 open issues were
-re-checked against `main` and 4 were closed; the result is a comment on
-[#977](https://github.com/bricef/factor-q/issues/977). The maintainer then
-chose the bugs that blocked the release, all fixed before the tag:
-[#1108](https://github.com/bricef/factor-q/issues/1108) and
-[#1168](https://github.com/bricef/factor-q/issues/1168) (a model call's
-cost lost from the event stream when its event's publish was lost), and
-[#1040](https://github.com/bricef/factor-q/issues/1040) (an MCP resource
-read during setup with no timeout).
-
-**Decided on 2026-11-25** ([#978](https://github.com/bricef/factor-q/issues/978)):
-`v0.0.1` is the first run of the release machinery and promises nothing
-beyond pre-alpha; the review's Phase 4 still ends by cutting `v0.1.0`. The
-one Phase 4 item `v0.0.1` waited for was a release build from the tested
-lockfile (`--locked`). Everything else in Phase 4 waits for `v0.1.0`.
+**What comes after.** The proving run, Phase 5 of the review, runs on
+`v0.1.0`: thirty days of the dogfood instance on the tagged release with
+no intervention caused by a runtime defect. The graph executor's two-node
+vertical is expected after `v0.1.0`. Phase 3 is not scheduled: growth is
+to be measured during the proving run.
 
 ### Production readiness, Phase 3: bounded growth and operable state
 
@@ -163,10 +145,11 @@ databases are flat over a seven-day dogfood window; a restore from backup
 on a clean host boots and answers `fq status`; the alert has fired once in
 a drill.
 
-**State.** Not started, and not scheduled. The maintainer has said he will
-reassess what comes after Phase 2, so this phase is not the next step by
-default. The milestone holds the issues placed in it so far; most of the
-review's items have no issue yet.
+**State.** Not started, and not scheduled. When the maintainer chose what
+follows Phase 2, on 2026-12-07, he chose
+[`v0.1.0`](#v010-safe-to-run-safe-to-upgrade), and growth is to be
+measured during the proving run on it. The milestone holds the issues placed in it so far; most of the review's
+items have no issue yet.
 
 ### M1 Net zero: loop instrumentation and reliability
 
@@ -209,8 +192,9 @@ collection) and M2 (access control) are done. What remains is extraction
 **Reached when** M3, M4 and M5 are done by that plan's own criteria.
 
 **State.** Parked. The production-readiness review held this track until
-Phase 2 was done. Phase 2 is done, and whether this track comes next is the
-maintainer's call. The milestone also carries the design review of the
+Phase 2 was done. Phase 2 is done, and the track is still not scheduled:
+the next milestone is `v0.1.0`, and the graph executor's vertical is
+expected after it. The milestone also carries the design review of the
 store's operator surface, which has to come before the store gets a
 registry of its own: that was the last phase of the registry work and was
 sequenced with M5.
@@ -309,6 +293,79 @@ open. They, and the other work that followed the decision, were part of
 five are closed; [STATUS.md](STATUS.md#the-five-gaps-adr-0032-listed-and-how-each-closed)
 records how.
 
+### Production readiness, Phase 2: the record is trustworthy
+
+[GitHub milestone](https://github.com/bricef/factor-q/milestone/9),
+reached 2026-11-21, closed 2026-12-07.
+
+What the event log, the write-ahead log and the stores say happened is
+what happened. Phases 0 and 1 had made the daemon safe to leave running
+and hard to wedge. This phase was about the record it keeps: an outcome
+that is decided is never lost, a trigger starts its work once, a resumed
+run replays what it should, one oversized result cannot stop an
+invocation or its archive, and a store is never left half-upgraded.
+
+It was Phase 2 of the
+[production-readiness review](docs/reviews/2026-09-03-production-readiness-review.md),
+ten items. The work found more than the review listed, and those findings
+were added as they were confirmed: serialised schema migrations for both
+stores, the gaps the exactly-once design record leaves open, a drain that
+could lose a trigger, and the size of the archive event. One item, sending
+only the new part of the conversation in each `llm.request`, was deferred
+to Phase 3 by decision.
+
+Its exit was every issue in the milestone closed, with these holding on
+`main`: crash tests for a lost `completed` publish, a resume after
+sampling, and an oversized tool output, all green; both July 2026
+incidents replayed against a real broker, green
+(`tests/july_incident_replay.rs`); and the dependency audit green, on
+every merge and on the daily run. The last of its 46 issues closed on
+2026-11-21. The running history, the decisions and the exit criteria as
+amended are in the comments on
+[#410](https://github.com/bricef/factor-q/issues/410). What the phase
+changed, and what it leaves open, is in
+[STATUS.md](STATUS.md#production-readiness-phase-2-what-it-changed).
+
+The review parked the storage track, Memory and Skills, the multi-node
+work and container isolation until this phase was done, because none of
+them makes the record harder to lose. The one exception it named is the
+egress proxy, as the first item after this phase. None of them is in
+[`v0.1.0`](#v010-safe-to-run-safe-to-upgrade); of the parked work, only
+the graph executor's vertical is expected, after `v0.1.0`.
+
+### v0.0.1: first tagged release
+
+[GitHub milestone](https://github.com/bricef/factor-q/milestone/11),
+reached 2026-11-26, closed 2026-12-07.
+
+The first release cut from a tag. Before it, the only published artefacts
+were the rolling `main-latest` builds, and the release workflow had never
+run. It came from the maintainer's stated next steps after Phase 2,
+recorded on 2026-11-12: review every open bug for whether it still
+describes the code after Phase 2, then mint the tag.
+
+Both steps were done in order. On 2026-11-25, 76 open issues were
+re-checked against `main` and 4 were closed; the result is a comment on
+[#977](https://github.com/bricef/factor-q/issues/977). The maintainer then
+chose the bugs that blocked the release, all fixed before the tag:
+[#1108](https://github.com/bricef/factor-q/issues/1108) and
+[#1168](https://github.com/bricef/factor-q/issues/1168) (a model call's
+cost lost from the event stream when its event's publish was lost), and
+[#1040](https://github.com/bricef/factor-q/issues/1040) (an MCP resource
+read during setup with no timeout). On 2026-11-26
+[`v0.0.1`](https://github.com/bricef/factor-q/releases/tag/v0.0.1) was
+tagged at `bba392cd`, built by `release.yml` on its first run for three
+platforms, installed with `install.sh` on a fresh container that never had
+the source, where the smoke suite passed, and published.
+
+It was decided on 2026-11-25
+([#978](https://github.com/bricef/factor-q/issues/978)) that `v0.0.1` is
+the first run of the release machinery and promises nothing beyond
+pre-alpha, and that the review's Phase 4 still ends by cutting `v0.1.0`.
+The one Phase 4 item `v0.0.1` waited for was a release build from the
+tested lockfile (`--locked`). The rest of Phase 4 is
+[`v0.1.0`](#v010-safe-to-run-safe-to-upgrade).
+
 ## Retired
 
 ### Observability floor
@@ -327,20 +384,18 @@ it. The wider floor is still unbuilt, as [STATUS.md](STATUS.md) says.
 
 A milestone is opened when the work is next, not before.
 
-- **Production readiness, Phases 4 and 5.** Phase 4 is release
-  engineering: pinned and attested builds, token expiry, and a tagged
-  release installed from binaries on a host that never had the source.
-  Phase 5 is thirty days on that release with no intervention caused by a
-  runtime defect. Both are defined in the
-  [review](docs/reviews/2026-09-03-production-readiness-review.md). How
-  Phase 4 relates to `v0.0.1` was decided on 2026-11-25: `v0.0.1` is the
-  first run of the release machinery, and Phase 4 still ends with `v0.1.0`.
+- **Production readiness, Phase 5: the proving run.** Thirty days of the
+  dogfood instance on [`v0.1.0`](#v010-safe-to-run-safe-to-upgrade) with
+  no intervention caused by a runtime defect, as the
+  [review](docs/reviews/2026-09-03-production-readiness-review.md) defines
+  it. It starts once `v0.1.0` is published and the instance runs it.
 - **The graph executor.** The
   [two-node vertical](docs/plans/active/2026-07-07-graph-executor-two-node-vertical.md)
   is the first multi-agent work
   ([ADR-0007](docs/adrs/accepted/0007-inter-agent-communication.md)) and
-  the first step towards M2 in [VISION.md](VISION.md). It is held, with
-  its exit conditions tracked on
+  the first step towards M2 in [VISION.md](VISION.md). The maintainer
+  expects it after `v0.1.0`. Until then it is held, with its exit
+  conditions tracked on
   [#414](https://github.com/bricef/factor-q/issues/414).
 - **Memory and Skills.** The services built on the storage milestone,
   from the
