@@ -54,6 +54,10 @@ mod lost_failure;
 // resume, on the harness of the lost failure (issue 1168).
 mod lost_response;
 
+// A failed sampling call's `llm.failure` whose publish was lost, published on
+// the operator's resume, on the harness of the lost failure (issue 1167).
+mod lost_sampling_failure;
+
 /// Issue #9 precedence, checked at the boundary the runner uses to
 /// fill `AgentConfig.max_iterations`: per-agent override (if the
 /// definition sets one) wins; otherwise the daemon config default
