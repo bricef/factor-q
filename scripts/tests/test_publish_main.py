@@ -20,6 +20,9 @@ the fake returns the oldest, so a script that reuses a draft's name cannot
 pass by luck. Publishing a release whose tag already exists keeps the tag
 where it is, as GitHub does. A call the fakes do not model fails the test.
 FAKE_* settings make one kind of call fail, as a GitHub outage would.
+`release list` answers only the query the script makes (draft names);
+FAKE_GH_PAUSE holds one run's `gh` at a point until the test lets it go,
+so two overlapping runs interleave the same way every time.
 
 A cancelled run is modelled as the runner ends it. The runner signals only
 the step's own shell, not `just` or the script, and SIGKILLs what is left
@@ -35,6 +38,7 @@ import pathlib
 import shutil
 import subprocess
 import tempfile
+import time
 import unittest
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]
@@ -66,7 +70,9 @@ def die(msg, code=1):
 """
 
 FAKE_GH = "#!/usr/bin/env python3\n" + FAKE_COMMON + """\
-VALUE_FLAGS = {"--target", "--title", "--notes", "--tag", "--json"}
+import time
+VALUE_FLAGS = {"--target", "--title", "--notes", "--tag", "--json", "--jq", "--limit"}
+DRAFT_NAMES = ".[] | select(.isDraft) | .tagName"
 BOOL_FLAGS = {"--draft", "--prerelease", "--yes"}
 
 def parse(args):
@@ -105,7 +111,22 @@ def publish(s, r):
         s["tags"][r["tag"]] = r["target"] or "default-branch-head"
     r["commit"] = s["tags"][r["tag"]]
     r["draft"] = False
-    log(s, "publish", r["tag"], r["commit"])
+    log(s, "publish", r["tag"], r["commit"], sorted(body for _, body in r["assets"]))
+
+def pause(point):
+    # FAKE_GH_PAUSE stops this run's gh once at `point` until the test lets
+    # it go, so two runs can be interleaved deterministically.
+    if os.environ.get("FAKE_GH_PAUSE") != point:
+        return
+    run = os.path.join(os.environ["FAKE_GH_DIR"], os.environ["FAKE_GH_RUN"])
+    if os.path.exists(run + ".paused"):
+        return
+    open(run + ".paused", "w").close()
+    for _ in range(400):
+        if os.path.exists(run + ".resume"):
+            return
+        time.sleep(0.05)
+    die("fake gh: never resumed", 3)
 
 def upload(s, r, path):
     mode = os.environ.get("FAKE_GH_UPLOAD")
@@ -123,9 +144,19 @@ def upload(s, r, path):
     log(s, "upload", os.path.basename(path), "main-latest live" if live(s) else "main-latest gone")
 
 args = sys.argv[1:]
-if args[:1] != ["release"] or len(args) < 3 or args[1] not in ("view", "delete", "create", "edit"):
+if args[:1] != ["release"] or len(args) < 3 or args[1] not in ("view", "delete", "create", "edit", "list"):
     die("fake gh: unmodelled call " + " ".join(args), 2)
 verb, (flags, pos) = args[1], parse(args[2:])
+pause(verb)
+if verb == "list":
+    if os.environ.get("FAKE_GH_LIST") == "fail":
+        die("HTTP 502: Bad Gateway")
+    if pos or flags.get("--json") != "tagName,isDraft" or flags.get("--jq") != DRAFT_NAMES:
+        die("fake gh: unmodelled call " + " ".join(args), 2)
+    for r in load()["releases"]:
+        if r["draft"]:
+            print(r["tag"])
+    sys.exit(0)
 s = load()
 r = find(s, pos[0])
 if pos[0] == "main-latest" and os.environ.get("FAKE_GH_" + verb.upper() + "_MAIN") == "fail":
@@ -150,6 +181,14 @@ elif verb == "create":
          "title": flags.get("--title"), "prerelease": flags.get("--prerelease") == "true",
          "assets": [], "commit": None, "draft_requested": draft}
     s["releases"].append(r)
+    if os.environ.get("FAKE_GH_PAUSE") == "upload":
+        # The draft exists and nothing is uploaded yet; another run may act now.
+        save(s)
+        pause("upload")
+        s = load()
+        r = next((o for o in s["releases"] if o["id"] == r["id"]), None)
+        if r is None:
+            die("HTTP 404: Not Found (the draft was deleted during the upload)")
     for path in files:
         upload(s, r, path)
     if not draft:
@@ -219,27 +258,44 @@ class PublishMainTest(unittest.TestCase):
             "assets": [[name, f"bundle {commit}"] for name in ASSETS]})
         self.state["tags"]["main-latest"] = commit
 
-    def publish(self, sha, **fakes):
-        """Run the script for `sha`, with dist/ built there; return (status, stderr).
+    def start(self, sha, run="main", **fakes):
+        """Start the script for `sha`, in a tree of its own with dist/ built there.
 
         `fakes` become FAKE_* settings for the fakes: gh_upload="fail" is FAKE_GH_UPLOAD.
         """
-        dist = self.tmp / "dist"
-        dist.mkdir(exist_ok=True)
+        tree = self.tmp / f"tree-{run}"
+        (tree / "dist").mkdir(parents=True, exist_ok=True)
         for name in ASSETS:
-            (dist / name).write_text(f"bundle {sha}")
-        (self.tmp / "state.json").write_text(json.dumps(self.state))
+            (tree / "dist" / name).write_text(f"bundle {sha}")
         env = {**os.environ,
                "PATH": f"{self.tmp / 'bin'}{os.pathsep}{os.environ['PATH']}",
                "FAKE_GH_DIR": str(self.tmp),
-               "FQ_REPO_ROOT": str(self.tmp),
+               "FAKE_GH_RUN": run,
+               "FQ_REPO_ROOT": str(tree),
                "FQ_PUBLISH_RETRY_SECONDS": "0",
                **{f"FAKE_{k.upper()}": v for k, v in fakes.items()}}
-        result = subprocess.run(["bash", str(SCRIPT), sha], env=env,
-                                capture_output=True, text=True, timeout=60)
+        return subprocess.Popen(["bash", str(SCRIPT), sha], env=env,
+                                stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+
+    def finish(self, proc):
+        """Wait for a started run; return (status, stderr)."""
+        _, stderr = proc.communicate(timeout=60)
+        self.assertNotIn("unmodelled", stderr, stderr)
+        return proc.returncode, stderr
+
+    def wait_for(self, name):
+        for _ in range(400):
+            if (self.tmp / name).exists():
+                return
+            time.sleep(0.05)
+        self.fail(f"{name} never appeared")
+
+    def publish(self, sha, **fakes):
+        """Run the script for `sha` to the end; return (status, stderr)."""
+        (self.tmp / "state.json").write_text(json.dumps(self.state))
+        result = self.finish(self.start(sha, **fakes))
         self.state = json.loads((self.tmp / "state.json").read_text())
-        self.assertNotIn("unmodelled", result.stderr, result.stderr)
-        return result.returncode, result.stderr
+        return result
 
     def assert_main_latest_is(self, commit):
         """`main-latest` is published at `commit` with the bundle built there."""
@@ -306,7 +362,64 @@ class PublishMainTest(unittest.TestCase):
         self.assertEqual(len([e for e in self.state["events"] if e[0] == "edit-failed"]), 3,
                          "the publish is tried three times")
         self.assert_draft_holds_bundle(NEW)
-        self.assertIn("gh release edit main-latest-next --tag main-latest --draft=false", stderr)
+        draft = next(r["tag"] for r in self.state["releases"] if r["draft"])
+        self.assertIn(f"gh release edit {draft} --tag main-latest --draft=false", stderr)
+
+    def overlap(self, sha_a, sha_b, name):
+        # Two publishers at once, as when someone runs `just publish-main`
+        # while CI publishes. Run a has uploaded and is about to publish when
+        # run b starts, sweeps, and has created its draft but uploaded
+        # nothing yet. Run a must not publish b's half-empty draft.
+        self.given_main_latest_at(OLD)
+        (self.tmp / "state.json").write_text(json.dumps(self.state))
+        a = self.start(sha_a, f"{name}-a", gh_pause="edit")
+        self.wait_for(f"{name}-a.paused")
+        b = self.start(sha_b, f"{name}-b", gh_pause="upload")
+        self.wait_for(f"{name}-b.paused")
+        (self.tmp / f"{name}-a.resume").touch()
+        self.finish(a)
+        (self.tmp / f"{name}-b.resume").touch()
+        self.finish(b)
+        self.state = json.loads((self.tmp / "state.json").read_text())
+        for event in self.state["events"]:
+            if event[0] == "publish":
+                _, _, commit, bodies = event
+                self.assertEqual(bodies, [f"bundle {commit}"] * len(ASSETS),
+                                 f"a release went out without its whole bundle: {self.state['events']}")
+
+    def test_an_overlapping_runs_draft_is_never_published_by_this_run(self):
+        self.overlap(NEW, NEWER, "two-commits")
+
+    def test_an_overlapping_run_of_the_same_commit_is_never_published_by_this_run(self):
+        self.overlap(NEW, NEW, "one-commit")
+
+    def test_a_failed_listing_of_drafts_fails_the_run(self):
+        self.given_main_latest_at(OLD)
+        status, _ = self.publish(NEW, gh_list="fail")
+        self.assertNotEqual(status, 0, "a failed listing is not \"no drafts\"")
+        self.assert_main_latest_is(OLD)
+        self.assertEqual([e for e in self.state["events"] if e[0] == "upload"], [],
+                         "the run went on to upload after a failed listing")
+
+    def test_the_sweep_keeps_drafts_that_are_not_publish_mains(self):
+        # A tagged release starts as a draft (release.yml); it is not ours.
+        self.given_main_latest_at(OLD)
+        self.state["releases"].append({
+            "id": 50, "tag": "v0.1.0", "draft": True, "target": OLD, "title": "v0.1.0",
+            "prerelease": False, "commit": None, "assets": [], "draft_requested": True})
+        status, stderr = self.publish(NEW)
+        self.assertEqual(status, 0, stderr)
+        self.assert_main_latest_is(NEW)
+        self.assertEqual([r["tag"] for r in self.state["releases"] if r["draft"]], ["v0.1.0"])
+
+    def test_a_rerun_of_the_same_commit_after_a_killed_run_publishes_a_whole_bundle(self):
+        self.given_main_latest_at(OLD)
+        status, _ = self.publish(NEW, gh_upload="killed")
+        self.assertNotEqual(status, 0)
+        status, stderr = self.publish(NEW)
+        self.assertEqual(status, 0, stderr)
+        self.assert_main_latest_is(NEW)
+        self.assert_no_draft_left()
 
     def test_a_publish_that_fails_once_is_tried_again(self):
         self.given_main_latest_at(OLD)
