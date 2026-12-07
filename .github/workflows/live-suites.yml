@@ -54,7 +54,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 45
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       # Fail here rather than fifteen minutes in, with the fix in the
       # message. A live suite without a key is not a skip: it is this
@@ -77,9 +77,9 @@ jobs:
           fi
           echo "key present (${#OPENROUTER_API_KEY} chars)"
 
-      - uses: dtolnay/rust-toolchain@1.95.0
-      - uses: Swatinem/rust-cache@v2
-      - uses: extractions/setup-just@v4
+      - uses: dtolnay/rust-toolchain@1961bfc0c4a8bf07e0a0c98e1e2459c642ea70a0 # 1.95.0
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - uses: extractions/setup-just@53165ef7e734c5c07cb06b3c8e7b647c5aa16db3 # v4.0.0
 
       # The dev broker on 4222, which both suites dial through the
       # justfile's FQ_NATS_URL and FQ_NATS_TOKEN defaults (the token
@@ -134,7 +134,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 40
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       # Same doctrine as above: a missing key fails here, with the fix in
       # the message, rather than becoming a suite that quietly never runs.
@@ -163,9 +163,9 @@ jobs:
             echo "::warning::AISTUDIO_API_KEY is not set — the Gemini arm is off (three arms run). \
           Add a Google AI Studio key under Settings -> Secrets and variables -> Actions to run four."
           fi
-      - uses: dtolnay/rust-toolchain@1.95.0
-      - uses: Swatinem/rust-cache@v2
-      - uses: extractions/setup-just@v4
+      - uses: dtolnay/rust-toolchain@1961bfc0c4a8bf07e0a0c98e1e2459c642ea70a0 # 1.95.0
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - uses: extractions/setup-just@53165ef7e734c5c07cb06b3c8e7b647c5aa16db3 # v4.0.0
       # The harness runs the debug binaries and the pinned broker the
       # unit suites use; nothing from infra/ or the compose stack.
       - name: Build the runtime and install the pinned broker
@@ -192,7 +192,7 @@ jobs:
       # that would either confirm or clear it.
       - name: Keep the evidence
         if: always()
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: reasoning-matrix-${{ github.run_id }}
           path: ${{ runner.temp }}/reasoning-matrix
