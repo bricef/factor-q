@@ -237,12 +237,18 @@ what each milestone means and how to tell it is reached.
     [#1169](https://github.com/bricef/factor-q/issues/1169),
     [#1176](https://github.com/bricef/factor-q/issues/1176)).
 
-  Two of these wait on the maintainer first: the default token lifetimes
-  and where revocations are kept
-  ([#404](https://github.com/bricef/factor-q/issues/404)), and which way a
-  rollback across a schema change is made safe
-  ([#752](https://github.com/bricef/factor-q/issues/752)). The milestone
-  is reached when `v0.1.0` is tagged, installed from binaries on a host
+  The token design was decided on 2026-12-07
+  ([#404](https://github.com/bricef/factor-q/issues/404)): an admin token
+  lives 30 days and a scoped one 24 hours, a client refreshes its own token
+  when 7 days or less remain, every threshold is configurable (expiry can
+  be turned off for tests and CI), revocations live in the control-plane
+  store, and restoring a backup says plainly that it loses later
+  revocations and offers a command to carry them across. Its design is
+  being written as a draft ADR. Only the way a rollback, and an upgrade,
+  across a schema change is made safe still waits on a decision
+  ([#752](https://github.com/bricef/factor-q/issues/752), with
+  [#1150](https://github.com/bricef/factor-q/issues/1150)'s approach).
+  The milestone is reached when `v0.1.0` is tagged, installed from binaries on a host
   that never had the source, with the smoke suite passing there, and
   published.
 - **After `v0.1.0`.** The proving run, the review's Phase 5, runs on it:
