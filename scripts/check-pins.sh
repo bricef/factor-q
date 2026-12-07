@@ -4,7 +4,8 @@
 # adapters' go.mod, ci.yml's node-version, .nats-version) and repeated by
 # hand where a file cannot read the pin: the container image's base
 # images (services/fq-runtime/Dockerfile), every workflow's
-# `dtolnay/rust-toolchain@<v>` step, and every compose file's
+# `dtolnay/rust-toolchain@<v>` step (or `@<sha> # <v>`, pinned to the
+# commit of the action's `<v>` branch), and every compose file's
 # `image: nats:<v>`. The audit tools are the same shape from the other
 # end: the justfile pins them (`cargo_audit_version`,
 # `cargo_deny_version`) and `just audit` refuses any other version, so
@@ -53,8 +54,17 @@ check() {
 # --- rust: rust-toolchain.toml → the image's rust stage, every workflow ---------
 rust="$(sed -n 's/^channel = "\(.*\)"$/\1/p' rust-toolchain.toml)"
 copies=("$dockerfile:$(sed -n 's/^FROM rust:\([0-9.]*\)-.*/\1/p' "$dockerfile" | head -1)")
+# A step names its version in the ref (`@1.95.0`) or, pinned to a commit,
+# in a comment after a full SHA (`@<40-hex> # 1.95.0`). The comment is read
+# only after a SHA: for any other ref the ref is the version, so a comment
+# cannot hide a ref that disagrees (`@stable # 1.95.0`). A SHA with no
+# comment reads as the SHA, and fails. The SHA itself cannot be checked
+# offline (scripts/tests/test_check_pins.py).
 for wf in .github/workflows/*.yml; do
-    while read -r v; do copies+=("$wf:$v"); done < <(grep -o 'dtolnay/rust-toolchain@[0-9.]*' "$wf" | sed 's/.*@//' | sort -u)
+    while read -r ref comment; do
+        if [[ "$ref" =~ ^[0-9a-f]{40}$ && -n "$comment" ]]; then copies+=("$wf:$comment")
+        else copies+=("$wf:$ref"); fi
+    done < <(grep -o 'dtolnay/rust-toolchain@[^ ]*\( # [^ ]*\)\{0,1\}' "$wf" | sed 's/^dtolnay\/rust-toolchain@//; s/ # / /' | sort -u)
 done
 check rust "$rust" rust-toolchain.toml "${copies[@]}"
 
