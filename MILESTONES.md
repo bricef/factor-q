@@ -80,14 +80,21 @@ issues and the open issues that lose or misreport a spend figure, by his
 rule that no spend figure is lost. As decided, it holds:
 
 - [#404](https://github.com/bricef/factor-q/issues/404): edge tokens
-  expire and can be revoked. It waits on the maintainer's decision on the
-  default lifetimes and on where revocations are kept.
+  expire and can be revoked. Decided on 2026-12-07: an admin token lives
+  30 days and a scoped one 24 hours, a client refreshes its own token
+  when 7 days or less remain, every threshold is configurable (expiry can
+  be turned off for tests and CI), revocations live in the control-plane
+  store, and restoring a backup says plainly that it loses later
+  revocations and offers a command to carry them across. Its design is
+  being written as a draft ADR, which the maintainer accepts before it is
+  built.
 - [#752](https://github.com/bricef/factor-q/issues/752),
   [#1150](https://github.com/bricef/factor-q/issues/1150) and
   [#1151](https://github.com/bricef/factor-q/issues/1151): an upgrade that
   changes a store schema is safe on an instance that deploys itself, a
   rollback cannot wedge it, and the store records what each schema step
-  changed. The first waits on the maintainer's choice of option.
+  changed. The first waits on the maintainer's choice of option, and the
+  second on his choice of approach.
 - [#1183](https://github.com/bricef/factor-q/issues/1183): a tagged
   release publishes container images, and the dogfood instance can deploy
   a release tag. Today it can deploy only `main`.
@@ -113,10 +120,13 @@ milestone holds the current list of issues.
 that never had the source, with the smoke suite passing there, and
 published. This is the review's exit for Phase 4.
 
-**State.** Open since 2026-12-07. Two of its issues,
-[#404](https://github.com/bricef/factor-q/issues/404) and
-[#752](https://github.com/bricef/factor-q/issues/752), wait on a decision
-from the maintainer before they can be built.
+**State.** Open since 2026-12-07. The token design
+([#404](https://github.com/bricef/factor-q/issues/404)) was decided that
+day, and its draft ADR is being written. Only the safe upgrade and
+rollback across a schema change
+([#752](https://github.com/bricef/factor-q/issues/752), with
+[#1150](https://github.com/bricef/factor-q/issues/1150)'s approach) still
+waits on a decision.
 
 **What comes after.** The proving run, Phase 5 of the review, runs on
 `v0.1.0`: thirty days of the dogfood instance on the tagged release with
