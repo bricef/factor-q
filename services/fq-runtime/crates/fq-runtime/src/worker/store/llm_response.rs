@@ -25,8 +25,10 @@
 //! between the publish and the write that lets the event go. A drain or
 //! a halt stops a run at a step boundary, after that write, so a run
 //! suspended there keeps none. A run the broker refused the event for its
-//! size ends on that refusal (#828) and keeps it; nothing resumes a run
-//! that has ended.
+//! size publishes it without its parts in its place, ends on that refusal
+//! (#828, issue 1017), and keeps the whole event; nothing resumes a run
+//! that has ended. A stop between that publish and the end leaves the
+//! whole event for the resume, which measures it and does the same again.
 //!
 //! **Why that counts once.** A row that still keeps its event cannot say
 //! whether the publish landed, so the resume publishes it either way. When

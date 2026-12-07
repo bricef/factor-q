@@ -402,6 +402,39 @@ pub struct LlmResponsePayload {
     /// What prompted this call (see [`LlmRequestPayload::origin`]).
     #[serde(default)]
     pub origin: LlmCallOrigin,
+    /// Present when the broker refused this event whole for its size and
+    /// it went out without its parts
+    /// ([#1017](https://github.com/bricef/factor-q/issues/1017)): `parts`
+    /// is then empty and says nothing of what the model answered, while
+    /// the round, stop reason, usage, origin and the envelope's cost are
+    /// the call's own. Absent on every response that went out whole.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub parts_withheld: Option<WithheldParts>,
+}
+
+/// Why an `llm.response` carries no parts: the whole event was larger than
+/// the broker takes, so it went out without them, carrying the call's
+/// usage and cost, and its run ended on a `payload_too_large` `failed`.
+/// Nothing of the answer is kept on the stream, rather than a part of it
+/// that would say something other than what the model said.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WithheldParts {
+    /// The whole event's size on the wire, its JSON and the header sent
+    /// with it, as the broker measures it.
+    pub size_bytes: u64,
+    /// The broker's `max_payload`.
+    pub limit_bytes: u64,
+}
+
+impl std::fmt::Display for WithheldParts {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "the model's answer is not on the record: its llm.response of {} bytes exceeds \
+             the broker max_payload of {} bytes",
+            self.size_bytes, self.limit_bytes
+        )
+    }
 }
 
 impl LlmResponsePayload {

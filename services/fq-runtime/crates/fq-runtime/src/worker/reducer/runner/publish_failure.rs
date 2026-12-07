@@ -29,7 +29,10 @@
 //!   is marked terminal with the `failed` stored in it, then the `failed`
 //!   is published and the archive handed off, the order every mid-step
 //!   failure takes (`end_mid_step`), so the workspace is reclaimed and
-//!   recovery has nothing to resume.
+//!   recovery has nothing to resume. A refused `llm.response`, the one
+//!   event carrying its call's cost, has gone out without its parts by
+//!   then, so the cost reports count the call (issue 1017;
+//!   `owed_response/withheld.rs`).
 //! - **After the run has ended**: the row is terminal, so the refused
 //!   event came after the outcome (`invocation.archived` behind
 //!   `completed` or `failed`). That is not a failure of the invocation,
@@ -139,7 +142,9 @@ use super::{ReducerRunner, map_store_err};
 use crate::agent::{Agent, AgentId};
 use crate::bus::{BusError, EventSink};
 use crate::dead_letter::{DEAD_LETTER_SUBJECT_KEY, DEAD_LETTER_TRIGGER_ID_KEY};
-use crate::events::{Event, EventKind, FailureDetail, FailureKind, FailurePhase, InvocationTotals};
+use crate::events::{
+    Event, EventKind, FailureDetail, FailureKind, FailurePhase, InvocationTotals, WithheldParts,
+};
 use crate::trigger::Trigger;
 use crate::worker::reducer::types::Reducer;
 use crate::worker::{ExecutorError, InvocationOutcome};
@@ -154,7 +159,8 @@ pub(super) struct Refused {
 }
 
 impl Refused {
-    fn from_error(err: &BusError) -> Option<Self> {
+    /// The size refusal `err` is, if it is one.
+    pub(super) fn from_error(err: &BusError) -> Option<Self> {
         match *err {
             BusError::PayloadTooLarge {
                 event_type,
@@ -191,6 +197,16 @@ impl Refused {
             "event of {} bytes exceeds the broker max_payload of {} bytes",
             self.size, self.limit
         )
+    }
+
+    /// What an `llm.response` this refused goes out saying when it goes out
+    /// without its parts (issue 1017; `owed_response/withheld.rs`): the
+    /// same two numbers as the `failed`'s detail.
+    pub(super) fn withheld_parts(&self) -> WithheldParts {
+        WithheldParts {
+            size_bytes: self.size as u64,
+            limit_bytes: self.limit as u64,
+        }
     }
 
     /// What the run returns once its `failed` is out.

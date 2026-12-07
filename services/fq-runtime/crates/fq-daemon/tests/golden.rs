@@ -269,6 +269,7 @@ fn llm_response(
             cache_write_1h_tokens: None,
         },
         origin: LlmCallOrigin::AgentTurn,
+        parts_withheld: None,
     });
     stamp(
         Event::new(AgentId::new(agent).unwrap(), inv(invocation), payload),
@@ -1572,6 +1573,7 @@ fn conversation_events() -> Vec<Event> {
                         reasoning_tokens: None,
                     },
                     origin: LlmCallOrigin::AgentTurn,
+                    parts_withheld: None,
                 }),
             ),
             20,
@@ -1617,6 +1619,7 @@ fn conversation_events() -> Vec<Event> {
                         reasoning_tokens: None,
                     },
                     origin: LlmCallOrigin::AgentTurn,
+                    parts_withheld: None,
                 }),
             ),
             22,

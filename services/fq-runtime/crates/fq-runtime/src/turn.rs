@@ -131,6 +131,13 @@ impl TurnFold {
                     );
                 }
                 let cost = envelope.cost.as_ref();
+                // A response the broker refused whole went out without its
+                // parts (#1017): no answer, reasoning or call is on the
+                // record, only the call's cost. It folds as a failed call
+                // does, the reason as its content, so it never reads as a
+                // turn that said nothing.
+                let withheld = p.parts_withheld.map(|withheld| withheld.to_string());
+                let is_error = withheld.is_some();
                 Some(base(
                     p.round,
                     None,
@@ -138,7 +145,7 @@ impl TurnFold {
                         model: cost
                             .map(|c| c.model.clone())
                             .unwrap_or_else(|| "?".to_string()),
-                        content: p.text(),
+                        content: withheld.or_else(|| p.text()),
                         reasoning: crate::events::reduce_reasoning(&p.parts),
                         tool_calls: p
                             .tool_calls()
@@ -149,15 +156,15 @@ impl TurnFold {
                             })
                             .collect(),
                         cost_usd: cost.map(|c| c.total_cost),
-                        // Not unknown — false. An `llm.response` event
-                        // exists only for a call that returned a
-                        // response; a call that did not publishes
-                        // `llm.failure` instead, folded below. That is
-                        // the same distinction the WAL-backed
+                        // Not unknown — false for a response that went out
+                        // whole. An `llm.response` event exists only for a
+                        // call that returned a response; a call that did
+                        // not publishes `llm.failure` instead, folded below.
+                        // That is the same distinction the WAL-backed
                         // transcript drew with its `is_error` column,
                         // so the bridge's byte-identity contract needs
                         // the value, not a null standing in for it.
-                        is_error: Some(false),
+                        is_error: Some(is_error),
                     },
                 ))
             }
@@ -375,6 +382,7 @@ mod tests {
                 stop_reason: StopReason::EndTurn,
                 usage: TokenUsage::default(),
                 origin: LlmCallOrigin::default(),
+                parts_withheld: None,
             }),
         )
         .with_cost(CostMetadata {
@@ -655,6 +663,72 @@ mod tests {
             },
         );
         assert!(rendered.contains("[error]"), "got:\n{rendered}");
+    }
+
+    /// A response the broker refused whole went out without its parts
+    /// (#1017). It folds as a failed call does: an error turn whose content
+    /// says why, with the call's cost, never a turn that said nothing. The
+    /// same event with its parts folds as it always did.
+    #[test]
+    fn a_response_without_its_parts_folds_to_an_error_turn_with_its_cost() {
+        let whole = assistant_event(2, Some("tc-1"));
+        let mut withheld = whole.clone();
+        let EventPayload::LlmResponse(payload) = &mut withheld.payload else {
+            unreachable!()
+        };
+        payload.parts.clear();
+        payload.parts_withheld = Some(crate::events::WithheldParts {
+            size_bytes: 1_153_433,
+            limit_bytes: 1_048_576,
+        });
+
+        let turn = TurnFold::new()
+            .apply(7, &withheld)
+            .expect("a response without its parts is a turn");
+        assert_eq!(turn.round, 2);
+        let TurnAction::Assistant {
+            model,
+            content,
+            reasoning,
+            tool_calls,
+            cost_usd,
+            is_error,
+        } = &turn.action
+        else {
+            panic!("expected an assistant turn");
+        };
+        assert_eq!(is_error, &Some(true));
+        assert_eq!(model, "claude-haiku");
+        assert_eq!(
+            content.as_deref(),
+            Some(
+                "the model's answer is not on the record: its llm.response of 1153433 bytes \
+                 exceeds the broker max_payload of 1048576 bytes"
+            )
+        );
+        assert!(reasoning.is_none() && tool_calls.is_empty());
+        assert_eq!(cost_usd, &Some(0.01), "the call's cost");
+        let rendered = crate::transcript::render_pretty(
+            &[turn.transcript_entry()],
+            crate::transcript::RenderOptions {
+                truncate_bytes: None,
+                reasoning: false,
+            },
+        );
+        assert!(rendered.contains("[error]"), "got:\n{rendered}");
+
+        let turn = TurnFold::new().apply(7, &whole).expect("a turn");
+        let TurnAction::Assistant {
+            content, is_error, ..
+        } = &turn.action
+        else {
+            panic!("expected an assistant turn");
+        };
+        assert_eq!(
+            (content.as_deref(), is_error),
+            (Some("thinking"), &Some(false)),
+            "the whole response folds as it did"
+        );
     }
 
     #[test]

@@ -48,7 +48,8 @@ impl<R: Reducer + Send + Sync> ReducerRunner<R> {
     /// and `cost_usd`, keeping `event`, its `llm.response`, in the same
     /// write; publish the event; then let the row's copy go. A fault at the
     /// publish, or a stop before the last write, leaves the copy for the
-    /// resume to publish.
+    /// resume to publish. An event the broker refuses for its size goes out
+    /// less its parts, and the row keeps the whole one (`withheld.rs`).
     pub(super) async fn close_and_publish_response(
         &self,
         cursor: &mut Option<Uuid>,
@@ -74,7 +75,7 @@ impl<R: Reducer + Send + Sync> ReducerRunner<R> {
             )
             .await
             .map_err(map_store_err)?;
-        self.publish_chained(cursor, event).await?;
+        self.publish_response(cursor, event).await?;
         self.config
             .store
             .mark_llm_response_published(invocation_id, request_id)
@@ -91,8 +92,9 @@ impl<R: Reducer + Send + Sync> ReducerRunner<R> {
     /// `None` when nothing was owed, and the resumed chain starts fresh.
     ///
     /// Each is measured first. One the broker would refuse for its size
-    /// ends the run on the refusal's `failed`, with the totals its rows
-    /// record (`llms`, `tools`), as the live run would have ended (#828),
+    /// goes out less its parts, with the call's cost, and the run ends on
+    /// the refusal's `failed`, with the totals its rows record (`llms`,
+    /// `tools`), as the live run would have ended (#828, issue 1017),
     /// rather than leave it in flight for every start to refuse again.
     pub(super) async fn publish_owed(
         &self,
@@ -147,6 +149,10 @@ impl<R: Reducer + Send + Sync> ReducerRunner<R> {
                 }
             };
             if let Some(refused) = Refused::measure(&*self.config.sink, &event, stored.len()) {
+                cursor = self
+                    .publish_without_parts(&event, &refused)
+                    .await?
+                    .or(cursor);
                 let totals = totals_of_wal_rows(llms, tools);
                 let failed = refused.failed_event(agent_id, invocation_id, totals);
                 self.fail_mid_step(&mut cursor, agent_id, failed).await?;
@@ -258,6 +264,9 @@ fn owed_event(
         Owed::NotTheCalls
     }
 }
+
+// A response too large for the broker goes out less its parts (issue 1017).
+mod withheld;
 
 #[cfg(test)]
 mod tests;

@@ -120,6 +120,7 @@ async fn seed_cost_row(cache: &std::path::Path) {
                 reasoning_tokens: None,
             },
             origin: LlmCallOrigin::AgentTurn,
+            parts_withheld: None,
         }),
     )
     .with_cost(CostMetadata {

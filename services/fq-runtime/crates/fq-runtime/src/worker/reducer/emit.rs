@@ -111,6 +111,7 @@ pub(crate) fn llm_response_event(
             stop_reason: response.stop_reason,
             usage: response.usage,
             origin: origin.clone(),
+            parts_withheld: None,
         }),
     )
     .with_cost(events::CostMetadata {

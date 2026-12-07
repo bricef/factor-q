@@ -714,6 +714,7 @@ fn the_consumer_barrier_strips_reasoning_from_a_response_payload() {
             ],
             stop_reason: StopReason::EndTurn,
             usage: TokenUsage::default(),
+            parts_withheld: None,
         }),
     );
 
@@ -1208,6 +1209,7 @@ fn event_with_cost_sets_envelope_cost() {
             parts: vec![],
             stop_reason: StopReason::EndTurn,
             usage: TokenUsage::default(),
+            parts_withheld: None,
         }),
     );
     let cost = CostMetadata {
@@ -1263,6 +1265,7 @@ fn cost_metadata_round_trips_on_envelope() {
             }],
             stop_reason: StopReason::EndTurn,
             usage: TokenUsage::default(),
+            parts_withheld: None,
         }),
     )
     .with_cost(cost.clone());
@@ -1284,6 +1287,7 @@ fn envelope_cost_omits_when_none() {
             parts: vec![],
             stop_reason: StopReason::EndTurn,
             usage: TokenUsage::default(),
+            parts_withheld: None,
         }),
     );
     let json = serde_json::to_value(&event).unwrap();
@@ -1388,6 +1392,7 @@ fn consumer_view_strips_annotations_round_trip() {
             }],
             stop_reason: StopReason::EndTurn,
             usage: TokenUsage::default(),
+            parts_withheld: None,
         }),
     )
     .annotate(annotation_keys::NOTES, json!("thinking aloud"))
@@ -1425,6 +1430,7 @@ fn consumer_view_serialises_without_annotations_field_even_with_annotations() {
             }],
             stop_reason: StopReason::EndTurn,
             usage: TokenUsage::default(),
+            parts_withheld: None,
         }),
     )
     .annotate(
@@ -1517,6 +1523,7 @@ fn schema_id_for_every_payload_variant() {
             parts: vec![],
             stop_reason: StopReason::EndTurn,
             usage: TokenUsage::default(),
+            parts_withheld: None,
         }),
         EventPayload::ToolCall(ToolCallPayload {
             round: 0,
