@@ -1,9 +1,10 @@
 //! What a failed model call's row keeps for a resume: the stamp of a
 //! deferral decided on it (v10, #278), or the `llm.failure` it ended in
-//! (v13, issue 1108). A resume reads an errored row by these two: a
-//! stamped row is the 429 a deferral was decided on, and is skipped; any
-//! other is a failure whose ending was lost, and its `llm.failure` is
-//! published again before the run's `failed`.
+//! (v13, issue 1108). A resume reads an agent turn's errored row by these
+//! two: a stamped row is the 429 a deferral was decided on, and is skipped;
+//! any other is a failure whose ending was lost, and its `llm.failure` is
+//! published again before the run's `failed`. A sampling or elicitation
+//! call's errored row is read by its `llm.failure` alone (below).
 //!
 //! **The `llm.failure`.** A model call that fails closes its row
 //! `completed` with `is_error` and the call's cost, and only then
@@ -32,11 +33,27 @@
 //! `llm.dispatched` is not kept. It carries no usage and no cost, nothing
 //! the `llm.failure` does not repeat (`call_id`, `model`), and the
 //! projection gives it no cost column.
+//!
+//! **A sampling or elicitation call's.** A call an MCP server's request
+//! makes fails without ending the run: the request is declined and the
+//! agent goes on (ADR-0018). Its row keeps its `llm.failure` the same way,
+//! but only until the publish returns, as a successful call's row keeps its
+//! `llm.response` (`llm_response.rs`), because the run goes on and a later
+//! resume of it must not publish every such failure again (issue 1167). A
+//! row that still keeps one is a call whose `llm.failure` may not be on the
+//! stream: only the run's last call, whose drive ended at that publish or
+//! just after it, for the reason `llm_response.rs` gives. A resume
+//! publishes it before the run goes on, counted once as above. The call
+//! runs while the tool that asked for it runs, so that resume is the
+//! operator's, once `fq invocation resume` has recorded the tool's
+//! interrupted result. An agent turn's row keeps its `llm.failure` for
+//! good: the turn ends its run, and the reproduction of that ending
+//! publishes it, whatever it finds.
 
 use sqlx::Row;
 
-use super::{DispatchStatus, WorkerStore, WorkerStoreError};
-use crate::events::Event;
+use super::{DispatchStatus, WorkerStore, WorkerStoreError, llm_origin};
+use crate::events::{Event, LlmCallOrigin};
 
 pub(super) const MIGRATION_V13_SQL: &str =
     "ALTER TABLE llm_dispatch ADD COLUMN failure_event TEXT;";
@@ -115,5 +132,51 @@ impl WorkerStore {
         .fetch_optional(&self.pool)
         .await?;
         Ok(row.and_then(|row| row.get::<Option<String>, _>("failure_event")))
+    }
+
+    /// A sampling or elicitation call's `llm.failure` is out: the row lets
+    /// it go. A row that keeps none is left as it is. Not for an agent
+    /// turn's row, which keeps its `llm.failure` for good.
+    pub async fn mark_llm_failure_published(
+        &self,
+        invocation_id: &str,
+        request_id: &str,
+    ) -> Result<(), WorkerStoreError> {
+        sqlx::query(
+            "UPDATE llm_dispatch SET failure_event = NULL \
+             WHERE invocation_id = ? AND request_id = ?",
+        )
+        .bind(invocation_id)
+        .bind(request_id)
+        .execute(&self.pool)
+        .await?;
+        Ok(())
+    }
+
+    /// The `llm.failure`s the rows of a run's sampling and elicitation calls
+    /// still keep, as `(request_id, event)`, the event as it was stored, in
+    /// the order the rows closed. An agent turn's row is not among them,
+    /// whatever it keeps. Read each with `Event::from_wire`, as every
+    /// consumer of the log reads an event.
+    pub async fn unpublished_llm_failures(
+        &self,
+        invocation_id: &str,
+    ) -> Result<Vec<(String, String)>, WorkerStoreError> {
+        let rows = sqlx::query(
+            "SELECT request_id, origin, failure_event FROM llm_dispatch \
+             WHERE invocation_id = ? AND failure_event IS NOT NULL \
+             ORDER BY seq, completed_at",
+        )
+        .bind(invocation_id)
+        .fetch_all(&self.pool)
+        .await?;
+        let mut owed = Vec::new();
+        for row in rows {
+            if llm_origin::decode(row.try_get("origin")?)? == LlmCallOrigin::AgentTurn {
+                continue;
+            }
+            owed.push((row.try_get("request_id")?, row.try_get("failure_event")?));
+        }
+        Ok(owed)
     }
 }

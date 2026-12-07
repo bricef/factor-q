@@ -770,8 +770,8 @@ impl<R: Reducer + Send + Sync> ReducerRunner<R> {
         }
         sort_into_replay_order(&mut completed);
         // A resumed run's events start a fresh chain, linked to the crashed one by invocation_id
-        // only, unless a call's llm.response a stop may have lost goes out again here first, with
-        // its own parent, for them to chain on from (issue 1168; `runner/owed_response.rs`).
+        // only, unless an event a stop may have lost, a call's llm.response or a sampling call's
+        // llm.failure, goes out again here first, for them to chain on from (`owed_response.rs`).
         let mut cursor = self
             .publish_owed(&agent_id, invocation_id, &llms, &tools)
             .await?;

@@ -1087,6 +1087,18 @@ daemon stopped in the moment between the broker taking it and the
 worker recording that, and the restart came more than two minutes
 later. A drain stops runs at a step boundary, after that moment.
 
+A model call an MCP server asks for, sampling or elicitation, is made
+while the tool that asked for it runs. When such a call fails, its
+`llm.failure` is kept the same way until its publish returns, and the
+run goes on ([#1167](https://github.com/bricef/factor-q/issues/1167)).
+If that publish fails, or the publish of such a call's `llm.response`,
+the tool call is left in flight with it, so the next start reports the
+run ambiguous instead of resuming it, and the call's cost is in the
+worker's store only. `fq invocation resume <id>` records the tool's
+interrupted result and resumes the run, and the resume publishes the
+kept event first, so `fq costs` counts the call once. A drop ends the
+run without publishing it.
+
 A 429 also does three things fleet-wide, through the per-model provider
 throttle ([#278](https://github.com/bricef/factor-q/issues/278); design
 in
