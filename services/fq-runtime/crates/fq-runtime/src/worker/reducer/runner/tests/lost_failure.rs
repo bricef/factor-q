@@ -90,12 +90,14 @@ fn model() -> FixtureClient {
     llm
 }
 
-/// One run's runner, store and agent, publishing through a recording sink.
+/// One run's runner, store and agent, publishing through a recording sink,
+/// and the one tool its agent may call.
 pub(super) struct World {
     pub(super) runner: ReducerRunner<Harness>,
     pub(super) store: Arc<WorkerStore>,
     pub(super) sink: Arc<RecordingSink>,
     pub(super) agent: Agent,
+    pub(super) tool: Arc<ScriptedTool>,
     pub(super) dir: tempfile::TempDir,
 }
 
@@ -110,7 +112,7 @@ pub(super) async fn a_world() -> World {
     let tool = Arc::new(ScriptedTool::new(TOOL));
     tool.push_output(ToolResult::ok("the tool ran"));
     let mut tools = ToolRegistry::new();
-    tools.register_fixture(tool);
+    tools.register_fixture(tool.clone());
     let runner = ReducerRunner::new(
         Arc::new(ReducerContext::builder().tools(Arc::new(tools)).build()),
         Arc::new(
@@ -136,6 +138,7 @@ pub(super) async fn a_world() -> World {
         store,
         sink,
         agent,
+        tool,
         dir,
     }
 }
