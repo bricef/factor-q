@@ -209,6 +209,22 @@ impl Refused {
         }
     }
 
+    /// The refusal `event` records, when it is an `llm.response` that went
+    /// out without its parts: the inverse of [`Self::withheld_parts`], the
+    /// whole event's size and the limit it passed then, whatever the
+    /// broker's limit is now.
+    pub(super) fn recorded_on(event: &Event) -> Option<Self> {
+        let crate::events::EventPayload::LlmResponse(response) = &event.payload else {
+            return None;
+        };
+        let withheld = response.parts_withheld?;
+        Some(Self {
+            event_type: EventKind::LlmResponse,
+            size: withheld.size_bytes as usize,
+            limit: withheld.limit_bytes as usize,
+        })
+    }
+
     /// What the run returns once its `failed` is out.
     pub(super) fn failure(&self) -> ExecutorError {
         ExecutorError::InvocationFailed {

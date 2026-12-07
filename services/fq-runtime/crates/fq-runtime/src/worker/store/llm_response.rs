@@ -25,10 +25,12 @@
 //! between the publish and the write that lets the event go. A drain or
 //! a halt stops a run at a step boundary, after that write, so a run
 //! suspended there keeps none. A run the broker refused the event for its
-//! size publishes it without its parts in its place, ends on that refusal
-//! (#828, issue 1017), and keeps the whole event; nothing resumes a run
-//! that has ended. A stop between that publish and the end leaves the
-//! whole event for the resume, which measures it and does the same again.
+//! size keeps the event without its parts in its place, publishes that,
+//! and ends on the refusal (#828, issue 1017); the answer stays in the
+//! row's `response`, and nothing resumes a run that has ended. A stop
+//! before the end leaves that copy for the resume, which ends the run on
+//! the same refusal whatever limit the broker has by then
+//! (`runner/owed_response/withheld.rs`).
 //!
 //! **Why that counts once.** A row that still keeps its event cannot say
 //! whether the publish landed, so the resume publishes it either way. When
@@ -80,6 +82,32 @@ impl WorkerStore {
         let closed = (response, false, cost_usd, completed_at);
         self.close_llm_dispatch(invocation_id, request_id, closed, None, Some(&encoded))
             .await
+    }
+
+    /// The broker refused the call's `llm.response` for its size: the row
+    /// keeps `event`, that response without its parts, in its place, before
+    /// it goes out (issue 1017). The answer stays in the row's `response`.
+    /// It is what tells a resume that the call's outcome on the stream is
+    /// that refusal, whatever limit the broker has by then. A row that keeps
+    /// nothing, its response out, is left as it is.
+    pub async fn keep_llm_response_without_parts(
+        &self,
+        invocation_id: &str,
+        request_id: &str,
+        event: &Event,
+    ) -> Result<(), WorkerStoreError> {
+        let encoded = serde_json::to_string(event)
+            .map_err(|err| WorkerStoreError::Malformed(err.to_string()))?;
+        sqlx::query(
+            "UPDATE llm_dispatch SET response_event = ? \
+             WHERE invocation_id = ? AND request_id = ? AND response_event IS NOT NULL",
+        )
+        .bind(encoded)
+        .bind(invocation_id)
+        .bind(request_id)
+        .execute(&self.pool)
+        .await?;
+        Ok(())
     }
 
     /// The call's `llm.response` is out: the row lets it go. A row that
