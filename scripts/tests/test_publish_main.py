@@ -2,7 +2,12 @@
 
 The script only runs for real on `main`, after a merge, so this is where
 what it publishes is pinned: `main-latest` ends at the commit, holding the
-bundle built there, as a pre-release, with nothing else left behind.
+bundle built there, as a pre-release, with nothing else left behind. And
+the order (#1184): the bundle is uploaded while the previous `main-latest`
+still stands, and `main-latest` moves only once the upload has succeeded,
+so a failed upload leaves the channel as it was. A GitHub call that fails
+during the swap ends the run without breaking `main-latest` or, once the
+old release is gone, keeps the uploaded draft for a publish by hand.
 
 The fakes model the part of GitHub the script touches, in one JSON file:
 releases (published, or a draft under a pending tag that is not created
@@ -14,6 +19,12 @@ Where `gh` finds a draft by its pending tag and several drafts share it,
 the fake returns the oldest, so a script that reuses a draft's name cannot
 pass by luck. Publishing a release whose tag already exists keeps the tag
 where it is, as GitHub does. A call the fakes do not model fails the test.
+FAKE_* settings make one kind of call fail, as a GitHub outage would.
+
+A cancelled run is modelled as the runner ends it. The runner signals only
+the step's own shell, not `just` or the script, and SIGKILLs what is left
+at the end of the job, so the script gets no signal it can act on. The
+fake `gh` SIGKILLs the script mid-upload, and the next run must clean up.
 
     just test-publish-main        (a phase of `just quality`)
 """
@@ -35,7 +46,7 @@ BUNDLE = "factor-q-0.0.1-x86_64-unknown-linux-musl.tar.gz"
 ASSETS = sorted([BUNDLE, BUNDLE + ".sha256"])
 
 FAKE_COMMON = """\
-import json, os, sys
+import json, os, signal, sys
 STATE = os.path.join(os.environ["FAKE_GH_DIR"], "state.json")
 def load():
     with open(STATE) as f:
@@ -97,6 +108,16 @@ def publish(s, r):
     log(s, "publish", r["tag"], r["commit"])
 
 def upload(s, r, path):
+    mode = os.environ.get("FAKE_GH_UPLOAD")
+    if mode == "killed":
+        save(s)
+        os.kill(os.getppid(), signal.SIGKILL)
+        die("gh: killed", 137)
+    if mode == "fail":
+        if not r["draft_requested"]:
+            s["releases"].remove(r)
+        save(s)
+        die("HTTP 502: asset upload failed")
     with open(path) as f:
         r["assets"].append([os.path.basename(path), f.read()])
     log(s, "upload", os.path.basename(path), "main-latest live" if live(s) else "main-latest gone")
@@ -107,6 +128,8 @@ if args[:1] != ["release"] or len(args) < 3 or args[1] not in ("view", "delete",
 verb, (flags, pos) = args[1], parse(args[2:])
 s = load()
 r = find(s, pos[0])
+if pos[0] == "main-latest" and os.environ.get("FAKE_GH_" + verb.upper() + "_MAIN") == "fail":
+    die("HTTP 502: Bad Gateway")
 if verb == "view":
     if r is None:
         die("release not found")
@@ -125,7 +148,7 @@ elif verb == "create":
     s["next_id"] += 1
     r = {"id": s["next_id"], "tag": tag, "draft": True, "target": flags.get("--target"),
          "title": flags.get("--title"), "prerelease": flags.get("--prerelease") == "true",
-         "assets": [], "commit": None}
+         "assets": [], "commit": None, "draft_requested": draft}
     s["releases"].append(r)
     for path in files:
         upload(s, r, path)
@@ -134,6 +157,11 @@ elif verb == "create":
 elif verb == "edit":
     if r is None:
         die("release not found")
+    mode = os.environ.get("FAKE_GH_EDIT")
+    if mode == "fail" or (mode == "fail-once" and not any(e[0] == "edit-failed" for e in s["events"])):
+        log(s, "edit-failed", pos[0])
+        save(s)
+        die("HTTP 502: Bad Gateway")
     if "--tag" in flags:
         r["tag"] = flags["--tag"]
     if "--target" in flags:
@@ -145,9 +173,25 @@ save(s)
 
 FAKE_GIT = "#!/usr/bin/env python3\n" + FAKE_COMMON + """\
 args = sys.argv[1:]
+s = load()
+if args[:1] == ["ls-remote"]:
+    exit_code = "--exit-code" in args
+    rest = [a for a in args[1:] if a != "--exit-code"]
+    if len(rest) != 2 or rest[0] != "origin" or not rest[1].startswith("refs/tags/"):
+        die("fake git: unmodelled call " + " ".join(args), 2)
+    mode = os.environ.get("FAKE_GIT_LSREMOTE")
+    if mode == "fail":
+        die("fatal: unable to access the remote: HTTP 502", 128)
+    name = rest[1][len("refs/tags/"):]
+    # "stale": --exit-code misses a tag that is there, as a lagging read would.
+    if name in s["tags"] and not (mode == "stale" and exit_code):
+        print(s["tags"][name] + "\\trefs/tags/" + name)
+        sys.exit(0)
+    sys.exit(2 if exit_code else 0)
 if len(args) != 3 or args[:2] != ["push", "origin"] or not args[2].startswith(":refs/tags/"):
     die("fake git: unmodelled call " + " ".join(args), 2)
-s = load()
+if os.environ.get("FAKE_GIT_PUSH") == "fail":
+    die("fatal: unable to access the remote: HTTP 502", 128)
 name = args[2][len(":refs/tags/"):]
 if name not in s["tags"]:
     die("error: unable to delete '" + name + "': remote ref does not exist")
@@ -189,6 +233,7 @@ class PublishMainTest(unittest.TestCase):
                "PATH": f"{self.tmp / 'bin'}{os.pathsep}{os.environ['PATH']}",
                "FAKE_GH_DIR": str(self.tmp),
                "FQ_REPO_ROOT": str(self.tmp),
+               "FQ_PUBLISH_RETRY_SECONDS": "0",
                **{f"FAKE_{k.upper()}": v for k, v in fakes.items()}}
         result = subprocess.run(["bash", str(SCRIPT), sha], env=env,
                                 capture_output=True, text=True, timeout=60)
@@ -210,6 +255,100 @@ class PublishMainTest(unittest.TestCase):
     def assert_no_draft_left(self):
         drafts = [r["tag"] for r in self.state["releases"] if r["draft"]]
         self.assertEqual(drafts, [], "a draft is left behind")
+
+    def assert_whole(self, status):
+        """A run that failed left the old `main-latest`; one that passed, the new one."""
+        self.assert_main_latest_is(NEW if status == 0 else OLD)
+
+    def assert_draft_holds_bundle(self, commit):
+        """The run's draft is still there with every asset, ready to publish by hand."""
+        drafts = [r for r in self.state["releases"] if r["draft"]]
+        self.assertEqual(len(drafts), 1, f"the uploaded draft is gone; events: {self.state['events']}")
+        self.assertEqual(sorted(drafts[0]["assets"]), sorted([name, f"bundle {commit}"] for name in ASSETS))
+
+    def assert_bundle_not_on_another_commit(self, commit):
+        for r in self.state["releases"]:
+            if not r["draft"] and any(body == f"bundle {commit}" for _, body in r["assets"]):
+                self.assertEqual(r["commit"], commit, f"{commit}'s bundle is published at {r['commit']}")
+
+    def test_a_failed_upload_leaves_main_latest_as_it_was(self):
+        self.given_main_latest_at(OLD)
+        status, _ = self.publish(NEW, gh_upload="fail")
+        self.assertNotEqual(status, 0, "a failed upload must fail the run")
+        self.assert_main_latest_is(OLD)
+        self.assert_no_draft_left()
+
+    def test_every_asset_is_uploaded_while_the_old_main_latest_still_stands(self):
+        self.given_main_latest_at(OLD)
+        status, stderr = self.publish(NEW)
+        self.assertEqual(status, 0, stderr)
+        uploads = [e for e in self.state["events"] if e[0] == "upload"]
+        self.assertEqual(sorted(e[1] for e in uploads), ASSETS)
+        self.assertEqual({e[2] for e in uploads}, {"main-latest live"},
+                         f"main-latest was taken down before the upload finished: {self.state['events']}")
+
+    def test_a_run_cancelled_mid_upload_leaves_main_latest_and_the_next_run_clears_its_draft(self):
+        # A newer merge cancels the run (cancel-in-progress) and the script
+        # is killed with no chance to clean up.
+        self.given_main_latest_at(OLD)
+        status, _ = self.publish(NEW, gh_upload="killed")
+        self.assertNotEqual(status, 0, "a killed run must not succeed")
+        self.assert_main_latest_is(OLD)
+        status, stderr = self.publish(NEWER)
+        self.assertEqual(status, 0, stderr)
+        self.assert_main_latest_is(NEWER)
+        self.assert_no_draft_left()
+
+    def test_a_publish_that_keeps_failing_keeps_the_uploaded_draft_and_says_how_to_finish(self):
+        self.given_main_latest_at(OLD)
+        status, stderr = self.publish(NEW, gh_edit="fail")
+        self.assertNotEqual(status, 0, "a publish that never succeeds must fail the run")
+        self.assertEqual(len([e for e in self.state["events"] if e[0] == "edit-failed"]), 3,
+                         "the publish is tried three times")
+        self.assert_draft_holds_bundle(NEW)
+        self.assertIn("gh release edit main-latest-next --tag main-latest --draft=false", stderr)
+
+    def test_a_publish_that_fails_once_is_tried_again(self):
+        self.given_main_latest_at(OLD)
+        status, stderr = self.publish(NEW, gh_edit="fail-once")
+        self.assertEqual(status, 0, stderr)
+        self.assert_main_latest_is(NEW)
+        self.assert_no_draft_left()
+
+    def test_a_failed_delete_of_the_old_release_ends_the_run_with_main_latest_as_it_was(self):
+        self.given_main_latest_at(OLD)
+        status, _ = self.publish(NEW, gh_delete_main="fail")
+        self.assertNotEqual(status, 0, "a failed delete must fail the run")
+        self.assert_main_latest_is(OLD)
+
+    def test_a_failed_check_of_the_old_release_leaves_main_latest_whole(self):
+        self.given_main_latest_at(OLD)
+        status, _ = self.publish(NEW, gh_view_main="fail")
+        self.assert_whole(status)
+
+    def test_a_failed_delete_of_the_old_tag_keeps_the_uploaded_draft(self):
+        # The old release is gone by then. The new bundle must not be
+        # published on the old tag, and must not be lost.
+        self.given_main_latest_at(OLD)
+        status, _ = self.publish(NEW, git_push="fail")
+        self.assertNotEqual(status, 0, "a failed tag delete must fail the run")
+        self.assert_bundle_not_on_another_commit(NEW)
+        self.assert_draft_holds_bundle(NEW)
+
+    def test_a_failed_check_of_the_old_tag_leaves_main_latest_whole(self):
+        self.given_main_latest_at(OLD)
+        status, _ = self.publish(NEW, git_lsremote="fail")
+        self.assert_whole(status)
+
+    def test_a_publish_that_lands_on_another_commit_fails_the_run(self):
+        # The tag survived the swap unseen, so GitHub publishes on it and
+        # ignores the target commit. The run must not report success.
+        self.given_main_latest_at(OLD)
+        status, stderr = self.publish(NEW, git_lsremote="stale")
+        if status == 0:
+            self.assert_main_latest_is(NEW)
+        else:
+            self.assertIn("main-latest", stderr)
 
     def test_a_publish_moves_main_latest_to_the_commit_with_its_bundle(self):
         self.given_main_latest_at(OLD)
