@@ -135,6 +135,7 @@ fn fixture_events() -> Vec<Event> {
                     reasoning_tokens: None,
                 },
                 origin: LlmCallOrigin::AgentTurn,
+                parts_withheld: None,
             }),
         ),
         2,

@@ -424,6 +424,7 @@ fn sample_llm_response_of_model(
                 cache_write_5m_tokens: None,
                 cache_write_1h_tokens: None,
             },
+            parts_withheld: None,
         }),
     )
     .with_cost(CostMetadata {
@@ -563,6 +564,7 @@ fn sample_llm_response(agent: &str, inv: Uuid) -> Event {
                 cache_write_1h_tokens: None,
                 reasoning_tokens: None,
             },
+            parts_withheld: None,
         }),
     )
 }

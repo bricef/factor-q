@@ -19,7 +19,10 @@ impl ProjectionStore {
     /// `llm_failure` (#447: an empty completion still bills for the
     /// prefill) and the summariser's `invocation_summary` (#216) —
     /// because terminal events (`completed`/`failed`) carry
-    /// invocation *totals* and would double-count.
+    /// invocation *totals* and would double-count. A call whose
+    /// `llm.response` the broker refused for its size is no exception:
+    /// that event goes out without its parts, carrying the call's usage
+    /// and cost, before the run's `failed` (#1017).
     ///
     /// This query answers *what was spent*, so it is **wide**:
     /// summariser spend is real money and is reported here (#466).

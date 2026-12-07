@@ -257,10 +257,11 @@ async fn a_drop_of_a_deferred_run_does_not_publish_its_rate_limits_failure_again
 
 /// The kept `llm.response` is larger than the broker takes: the stop fell
 /// at its publish, before the broker could refuse it. The drop measures it
-/// first, as a resume does, and the run ends on the refusal's `failed`,
-/// which carries its totals, rather than lose the event in silence. That
-/// `failed` is the run's own ending, and the drop says nothing of the
-/// totals it carries.
+/// first, as a resume does: the event goes out without its parts,
+/// carrying the call's usage and cost (issue 1017), and the run ends on
+/// the refusal's `failed`, which carries its totals, rather than lose the
+/// event in silence. That `failed` is the run's own ending, and the drop
+/// says nothing of the totals it carries.
 #[tokio::test]
 async fn a_kept_response_too_large_for_the_broker_ends_the_run_on_the_refusal() {
     const LIMIT: usize = 64 * 1024;
@@ -288,8 +289,22 @@ async fn a_kept_response_too_large_for_the_broker_ends_the_run_on_the_refusal() 
         .iter()
         .map(|event| event.payload.event_type())
         .collect();
-    assert_eq!(kinds, ["failed", "invocation_archived"], "what went out");
-    let EventPayload::Failed(failed) = &events[from].payload else {
+    assert_eq!(
+        kinds,
+        ["llm_response", "failed", "invocation_archived"],
+        "what went out"
+    );
+    let EventPayload::LlmResponse(response) = &events[from].payload else {
+        unreachable!()
+    };
+    assert!(
+        response.parts.is_empty()
+            && response.parts_withheld.is_some()
+            && events[from].envelope.cost.is_some(),
+        "the response went out without its parts, with its cost: {:?}",
+        response.parts_withheld
+    );
+    let EventPayload::Failed(failed) = &events[from + 1].payload else {
         unreachable!()
     };
     assert_eq!(

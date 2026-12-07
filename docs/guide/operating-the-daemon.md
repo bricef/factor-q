@@ -1450,6 +1450,13 @@ Nothing is truncated. The run ends with one `failed` of kind
 `payload_too_large`, whose `detail` names the event refused, its size
 on the wire and the limit.
 
+When the event refused is a model's answer, its `llm.response`, the
+run first publishes that event without its parts, carrying the call's
+usage and cost, so `fq costs` counts the call, and `fq invocation
+turns` shows the turn as an error saying the answer is not on the
+record ([#1017](https://github.com/bricef/factor-q/issues/1017)). The
+answer itself is kept only in the worker's store, on the call's row.
+
 Once the run has started, the worker's row is marked terminal and the
 workspace reclaimed, so a restart has nothing to resume, and the
 github-watcher does not retry the issue, since the same work would

@@ -71,6 +71,7 @@ fn assistant_with_call(
             stop_reason: fq_runtime::events::StopReason::ToolUse,
             usage: fq_runtime::events::TokenUsage::default(),
             origin: Default::default(),
+            parts_withheld: None,
         }),
     )
 }

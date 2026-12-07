@@ -1479,6 +1479,7 @@ async fn v13_to_v14_migration_opens_and_a_successful_calls_row_keeps_its_llm_res
                 reasoning_tokens: None,
             },
             origin: LlmCallOrigin::AgentTurn,
+            parts_withheld: None,
         }),
     );
     let inv = event.envelope.invocation_id.to_string();

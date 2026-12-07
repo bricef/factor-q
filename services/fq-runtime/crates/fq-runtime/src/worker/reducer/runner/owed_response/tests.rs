@@ -44,6 +44,7 @@ fn kept() -> KeptCopy {
                 reasoning_tokens: None,
             },
             origin: LlmCallOrigin::AgentTurn,
+            parts_withheld: None,
         }),
     );
     let row = |request_id: String, cost_usd: f64| LlmDispatchRow {

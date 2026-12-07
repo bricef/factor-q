@@ -254,6 +254,7 @@ fn exemplars() -> Vec<Event> {
                 stop_reason: StopReason::ToolUse,
                 usage: usage(),
                 origin: LlmCallOrigin::AgentTurn,
+                parts_withheld: None,
             }),
         )
         .with_cost(CostMetadata {
@@ -645,6 +646,46 @@ fn variants() -> Vec<(&'static str, Event)> {
                     }),
                 }),
             ),
+        ),
+        (
+            // An `llm.response` the broker refused whole, as it went out in
+            // its place without its parts, carrying the call's usage and
+            // cost (issue 1017). The exemplar above went out whole and has
+            // no `parts_withheld`; this pins the field's spelling, and that
+            // `parts` is still written, empty.
+            "parts_withheld",
+            chained(
+                32,
+                EventPayload::LlmResponse(LlmResponsePayload {
+                    round: 1,
+                    call_id: llm_call(),
+                    parts: Vec::new(),
+                    stop_reason: StopReason::EndTurn,
+                    usage: usage(),
+                    origin: LlmCallOrigin::AgentTurn,
+                    parts_withheld: Some(WithheldParts {
+                        size_bytes: 1_153_433,
+                        limit_bytes: 1_048_576,
+                    }),
+                }),
+            )
+            .with_cost(CostMetadata {
+                call_id: llm_call(),
+                model: MODEL.to_string(),
+                input_tokens: 120,
+                output_tokens: 30,
+                cache_read_tokens: 0,
+                cache_write_tokens: 0,
+                reasoning_tokens: Some(12),
+                input_cost: 0.000096,
+                output_cost: 0.00012,
+                total_cost: 0.000216,
+                cumulative_invocation_cost: 0.000216,
+                cumulative_agent_cost: 0.000216,
+                origin: LlmCallOrigin::AgentTurn,
+                reported_cost: None,
+                pricing_table: Some(corpus_provenance().version()),
+            }),
         ),
     ]
 }

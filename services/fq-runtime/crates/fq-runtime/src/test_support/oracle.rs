@@ -700,6 +700,7 @@ mod tests {
             stop_reason: StopReason::EndTurn,
             usage: TokenUsage::default(),
             origin: Default::default(),
+            parts_withheld: None,
         })
     }
 

@@ -165,6 +165,7 @@ async fn seed_costs(cache: &std::path::Path) {
                     reasoning_tokens: None,
                 },
                 origin: LlmCallOrigin::AgentTurn,
+                parts_withheld: None,
             }),
         ),
         2,

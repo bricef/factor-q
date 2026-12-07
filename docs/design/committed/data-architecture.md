@@ -278,6 +278,18 @@ recorded the tool's interrupted result, the resume publishes what the
 call's row still keeps, its `llm.failure` or `llm.response`, before
 the run goes on, counted once as above.
 
+An `llm.response` the broker refuses for its size goes out without
+its parts in its place, with the same `event_id`, carrying the
+call's usage and cost, and the run then ends on the refusal's
+`payload_too_large` `failed`
+([#1017](https://github.com/bricef/factor-q/issues/1017)). The row
+keeps the whole event, since its own publish never returned, so a
+stop before the run's end leaves it for the resume, which measures
+it, publishes the same event without its parts, and ends the run on
+the same refusal; the copies count once as above. Letting the copy
+go once the event without its parts is out would send that resume on
+with an answer the stream never held.
+
 ### 4.3 Reducer state
 
 Between any two `step` calls, the reducer's state blob is
