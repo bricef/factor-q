@@ -142,8 +142,21 @@ fn event_summary(event: &Event) -> String {
                     )
                 })
                 .unwrap_or_default();
+            // A response the broker refused whole went out without its
+            // parts (#1017): said here, so it never reads as a turn that
+            // said nothing.
+            let withheld_suffix = p
+                .parts_withheld
+                .map(|w| {
+                    format!(
+                        " parts withheld: the event was {} bytes, over the broker \
+                         max_payload of {}",
+                        w.size_bytes, w.limit_bytes
+                    )
+                })
+                .unwrap_or_default();
             format!(
-                "llm.response tokens={}/{} stop={:?}{cost_suffix}",
+                "llm.response tokens={}/{} stop={:?}{cost_suffix}{withheld_suffix}",
                 p.usage.input_tokens, p.usage.output_tokens, p.stop_reason
             )
         }
