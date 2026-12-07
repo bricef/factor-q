@@ -9,6 +9,9 @@
 # point at the same commit. The channel keeps no history by design — the
 # image registry keeps every commit tag, and that is the rollback history
 # (ADR-0035; before it, hosts kept releases/<sha>/ dirs, #102).
+#
+# Tested by scripts/tests/test_publish_main.py against a fake `gh` and
+# `git` (`just test-publish-main`): this only runs for real on main.
 set -euo pipefail
 
 sha="${1:?usage: publish-main.sh <sha>}"
