@@ -186,8 +186,10 @@ pub fn operator_registry(
          resume, each the very event under its own id, so a model call's \
          cost reaches the stream once, and the drop event carries the \
          run's totals as the rows record them; it leaves them out, never \
-         zero, when this daemon cannot know them. Refused, with nothing \
-         published, when such an event cannot be published first. \
+         zero, when this daemon cannot know them. Refused as an internal \
+         error, with nothing published, when such an event cannot be \
+         published first, or when this daemon's worker store cannot be read \
+         to check, which refuses the drop of every run it is not driving. \
          What this drop found is read from the drop event's own time against \
          the ending on the owner row read at the receipt: ended by the drop \
          with this request on record, dropped; with an earlier request, \

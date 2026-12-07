@@ -123,22 +123,34 @@ pub(super) async fn drop_command(
 /// deferred run cannot start meanwhile, and the runner says whether it is
 /// driving the run. A publish or a read that fails refuses the drop with
 /// nothing of it published, and the run is left for a later drop or start.
+/// That is the daemon's failure, not the request's, so it is an internal
+/// error. A worker store this daemon cannot read refuses every drop of a
+/// run it is not driving, one with no rows there included: whether the
+/// run's rows keep anything cannot be checked, and a drop that went ahead
+/// regardless could end a run with its call's cost on no event.
 async fn owed_before_the_drop(
     runner: &(impl DriveHalts + Sync),
     invocation_id: &str,
 ) -> Result<Option<fq_runtime::events::RecordedTotals>, WireError> {
-    let refuse = |message: String| WireError::InvalidInput {
+    let id = uuid::Uuid::parse_str(invocation_id).map_err(|_| WireError::InvalidInput {
         op: "invocation.drop".into(),
-        message,
-    };
-    let id = uuid::Uuid::parse_str(invocation_id)
-        .map_err(|_| refuse(format!("invalid invocation id `{invocation_id}`")))?;
+        message: format!("invalid invocation id `{invocation_id}`"),
+    })?;
     runner.before_drop(id).await.map_err(|err| {
-        refuse(format!(
-            "invocation {id} was not dropped: what its rows keep for a resume could not be read \
-             and published first ({err}); nothing of the drop was published, so retry once the \
-             broker and the worker's store answer"
-        ))
+        let message = match &err {
+            fq_runtime::ExecutorError::WorkerStore(_) => format!(
+                "invocation {id} was not dropped: this daemon's worker store could not be read \
+                 or written, so whether the run's rows keep an event for a resume could not be \
+                 checked ({err}); nothing of the drop was published, so retry once the worker \
+                 store answers"
+            ),
+            _ => format!(
+                "invocation {id} was not dropped: an event the run's rows keep for a resume \
+                 could not be published first ({err}); nothing of the drop was published, so \
+                 retry once the broker answers"
+            ),
+        };
+        WireError::Internal { message }
     })
 }
 
