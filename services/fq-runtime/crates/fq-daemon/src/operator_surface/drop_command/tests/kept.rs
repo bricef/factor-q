@@ -689,6 +689,99 @@ async fn a_drop_whose_kept_event_cannot_go_out_is_refused_and_the_next_goes_out(
     assert_kept_and_counted_once(&daemon, &invocation_id, &kept, billed, 1).await;
 }
 
+/// A runner that drives nothing, and notes what the drop asks it, in
+/// order, and whether the run's listing was held when the drop asked what
+/// the run's rows keep.
+struct OrderProbe {
+    workers: Arc<fq_runtime::control_plane::dispatcher::WorkerPermits>,
+    asked: Mutex<Vec<&'static str>>,
+    held: Mutex<Option<bool>>,
+}
+
+impl DriveHalts for OrderProbe {
+    fn active_agent(&self, _: &uuid::Uuid) -> Option<fq_runtime::AgentId> {
+        self.asked.lock().unwrap().push("active_agent");
+        None
+    }
+
+    fn arm_halt(&self, _: uuid::Uuid) -> Option<fq_runtime::worker::ArmedHalt> {
+        self.asked.lock().unwrap().push("arm_halt");
+        None
+    }
+
+    /// Held by the drop, the listing cannot be held again: the second
+    /// hold waits.
+    async fn before_drop(
+        &self,
+        invocation_id: uuid::Uuid,
+    ) -> Result<Option<fq_runtime::events::RecordedTotals>, fq_runtime::ExecutorError> {
+        self.asked.lock().unwrap().push("before_drop");
+        let again = tokio::time::timeout(
+            std::time::Duration::from_millis(200),
+            self.workers.hold_for_drop(&invocation_id.to_string()),
+        )
+        .await;
+        *self.held.lock().unwrap() = Some(again.is_err());
+        Ok(None)
+    }
+}
+
+/// What the run's rows keep is asked for only once the drop holds the run
+/// and the runner has said whether it drives it: a run deferred for a rate
+/// limit, or queued for a worker permit, cannot start between the drop's
+/// reading of its rows and the drop itself, and a run the runner drives is
+/// known to be live. The run here is listed as deferred.
+#[tokio::test]
+async fn what_the_rows_keep_is_asked_for_only_once_the_run_is_held_and_the_arm_answered() {
+    use fq_runtime::control_plane::store::OwnerStatus;
+    let daemon = Daemon::start().await;
+    let invocation_id = uuid::Uuid::now_v7();
+    daemon
+        .control_plane
+        .upsert_invocation_ownership(
+            &invocation_id.to_string(),
+            "this-daemon",
+            1_000,
+            OwnerStatus::InFlight,
+        )
+        .await
+        .unwrap();
+    let _deferred = daemon
+        .deps
+        .workers
+        .list_deferred(invocation_id)
+        .expect("the run is listed, deferred");
+    let probe = OrderProbe {
+        workers: daemon.deps.workers.clone(),
+        asked: Mutex::new(Vec::new()),
+        held: Mutex::new(None),
+    };
+
+    drop_command(
+        &daemon.deps,
+        &probe,
+        DropCommandInput {
+            invocation_id: invocation_id.to_string(),
+            reason: None,
+            live: false,
+        },
+        &fq_edge::CallContext::none(),
+    )
+    .await
+    .unwrap_or_else(|refused| panic!("the drop is refused: {refused:?}"));
+
+    assert_eq!(
+        *probe.asked.lock().unwrap(),
+        ["active_agent", "before_drop"],
+        "the runner is asked whether it drives the run before what its rows keep"
+    );
+    assert_eq!(
+        *probe.held.lock().unwrap(),
+        Some(true),
+        "the run was held when the drop asked what its rows keep"
+    );
+}
+
 /// This daemon's worker store cannot be read: its runs table is out of
 /// reach. Whether a run's rows keep an event for a resume cannot be
 /// checked, so the drop of a run this daemon is not driving is refused,
