@@ -8,7 +8,7 @@ use tracing::warn;
 use uuid::Uuid;
 
 use super::{ReducerRunner, map_store_err};
-use crate::events::{self as events, Event, EventPayload, InvocationTotals};
+use crate::events::{self as events, Event, EventPayload, InvocationTotals, LlmCallOrigin};
 use crate::worker::ExecutorError;
 use crate::worker::reducer::emit::{self, FailedCall};
 use crate::worker::reducer::types::Reducer;
@@ -40,6 +40,12 @@ impl<R: Reducer + Send + Sync> ReducerRunner<R> {
     /// Invocation status is untouched. A failed *call* is not a failed
     /// *invocation* — an agent turn publishes `failed` separately, and
     /// a sampling failure is deliberately non-fatal.
+    ///
+    /// So a sampling or elicitation call's row lets its `llm.failure` go
+    /// once the publish returns, as a successful call's row does: the run
+    /// goes on, and a later resume must not publish it again. A stop
+    /// before that leaves the copy for the resume (issue 1167). An agent
+    /// turn's row keeps it, for the reproduction of the run's ending.
     pub(super) async fn fail_llm_call(
         &self,
         call: FailedCall<'_>,
@@ -108,6 +114,14 @@ impl<R: Reducer + Send + Sync> ReducerRunner<R> {
             .map_err(map_store_err)?;
 
         self.publish_chained(cursor, dispatched).await?;
-        self.publish_chained(cursor, failure).await
+        self.publish_chained(cursor, failure).await?;
+        if *call.origin == LlmCallOrigin::AgentTurn {
+            return Ok(());
+        }
+        self.config
+            .store
+            .mark_llm_failure_published(&inv_str, &req_str)
+            .await
+            .map_err(map_store_err)
     }
 }

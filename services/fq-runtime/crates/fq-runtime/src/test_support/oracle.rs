@@ -30,7 +30,7 @@ use std::fmt;
 
 use uuid::Uuid;
 
-use crate::events::{Event, EventPayload, TaskStatus};
+use crate::events::{Event, EventPayload, LlmCallOrigin, TaskStatus};
 
 /// One way a trace failed the canonical-sequence claim.
 #[derive(Debug)]
@@ -105,7 +105,9 @@ pub fn check_invocation_trace_prefix(events: &[Event]) -> Result<(), Vec<TraceVi
 /// `llm.dispatched`, outside this trace; only the run's `failed` may
 /// follow it (issue 1108). A resume whose last call's `llm.response` may
 /// have been lost opens with that event, republished the same way, and
-/// the run goes on from between actions (issue 1168).
+/// the run goes on from between actions (issue 1168); so does one whose
+/// last call was a failed sampling or elicitation call, opening with that
+/// call's `llm.failure`, which ends no run (issue 1167).
 pub fn check_resume_trace(events: &[Event]) -> Result<(), Vec<TraceViolation>> {
     check_with(events, State::ResumeStart, true)
 }
@@ -199,10 +201,13 @@ fn check_with(
                 }
             },
             // Only an event published again reaches here (see above). After
-            // a lost `llm.response` the run goes on, between actions.
+            // a lost `llm.response`, or a sampling or elicitation call's lost
+            // `llm.failure`, the run goes on, between actions.
             State::ResumeStart => match payload {
-                EventPayload::LlmResponse(_) => State::Idle,
-                _ => State::ReproducedFailure,
+                EventPayload::LlmFailure(failure) if failure.origin == LlmCallOrigin::AgentTurn => {
+                    State::ReproducedFailure
+                }
+                _ => State::Idle,
             },
             State::ReproducedFailure => match payload {
                 EventPayload::Failed(_) => State::Terminal { archived: 0 },
@@ -1281,5 +1286,41 @@ mod tests {
                 .any(|v| v.message.contains("must start with triggered")),
             "{violations:?}"
         );
+    }
+
+    /// A resume whose last call was a failed sampling or elicitation call,
+    /// whose `llm.failure` may have been lost, opens on that event,
+    /// republished with its original envelope, and the run goes on from
+    /// between actions: that failure ends no run (issue 1167). An agent
+    /// turn's still ends it ([`only_the_runs_failed_follows_a_reproduced_llm_failure`]).
+    #[test]
+    fn a_resume_may_open_on_a_server_requests_republished_llm_failure() {
+        for origin in [
+            LlmCallOrigin::Sampling {
+                server: "srv".to_string(),
+            },
+            LlmCallOrigin::Elicitation {
+                server: "srv".to_string(),
+            },
+        ] {
+            let EventPayload::LlmFailure(mut failure) = llm_failure() else {
+                unreachable!()
+            };
+            failure.origin = origin;
+            let mut t = resumed_after_a_crash(EventPayload::LlmFailure(failure.clone()));
+            t.push(host_notice())
+                .push(llm_request())
+                .push(llm_dispatched())
+                .push(llm_response())
+                .push(completed())
+                .push(archived());
+            check_resume_trace(&t.events).expect("a republished failure, then the run goes on");
+            let mut ended = resumed_after_a_crash(EventPayload::LlmFailure(failure));
+            ended.push(failed()).push(archived());
+            assert!(
+                check_resume_trace(&ended.events).is_ok(),
+                "the run may still end after it, on its own failed"
+            );
+        }
     }
 }

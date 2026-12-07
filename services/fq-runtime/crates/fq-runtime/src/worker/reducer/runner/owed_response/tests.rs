@@ -1,13 +1,14 @@
-//! What a resume decides about the copy a row keeps (`owed_response`):
+//! What a resume decides about the copy a row keeps (`owed_event`):
 //! published, or not, and for an unreadable copy the cost it carries,
 //! which the error the resume logs names.
 
 use uuid::Uuid;
 
-use super::{Owed, owed_response};
+use super::{Kept, Owed, owed_event};
 use crate::agent::AgentId;
 use crate::events::{
-    Event, EventPayload, LlmCallOrigin, LlmResponsePayload, StopReason, TokenUsage,
+    Event, EventPayload, LlmCallOrigin, LlmErrorKind, LlmFailurePayload, LlmResponsePayload,
+    StopReason, TokenUsage,
 };
 use crate::worker::store::{DispatchStatus, LlmDispatchRow};
 
@@ -15,14 +16,14 @@ use crate::worker::store::{DispatchStatus, LlmDispatchRow};
 const COST: f64 = 0.0215;
 
 /// A run, a call of it, the call's `llm.response`, and the run's rows.
-struct Kept {
+struct KeptCopy {
     invocation_id: Uuid,
     call_id: Uuid,
     event: Event,
     rows: Vec<LlmDispatchRow>,
 }
 
-fn kept() -> Kept {
+fn kept() -> KeptCopy {
     let invocation_id = Uuid::now_v7();
     let call_id = Uuid::now_v7();
     let event = Event::new(
@@ -65,7 +66,7 @@ fn kept() -> Kept {
         row(Uuid::now_v7().to_string(), 0.5),
         row(call_id.to_string(), COST),
     ];
-    Kept {
+    KeptCopy {
         invocation_id,
         call_id,
         event,
@@ -73,9 +74,36 @@ fn kept() -> Kept {
     }
 }
 
-impl Kept {
+/// The same call, failed: the `llm.failure` a sampling call's row keeps.
+fn kept_failure() -> KeptCopy {
+    let mut kept = kept();
+    kept.event = Event::new(
+        AgentId::new("owed-response").unwrap(),
+        kept.invocation_id,
+        EventPayload::LlmFailure(LlmFailurePayload {
+            round: 1,
+            call_id: kept.call_id,
+            model: "claude-haiku".to_string(),
+            error_kind: LlmErrorKind::EmptyResponse,
+            error_message: "model returned an empty response".to_string(),
+            duration_ms: 5,
+            usage: None,
+            origin: LlmCallOrigin::Sampling {
+                server: "srv".to_string(),
+            },
+        }),
+    );
+    kept
+}
+
+impl KeptCopy {
     fn decide(&self, stored: &str) -> Owed {
-        owed_response(
+        self.decide_as(Kept::Response, stored)
+    }
+
+    fn decide_as(&self, kind: Kept, stored: &str) -> Owed {
+        owed_event(
+            kind,
             self.invocation_id,
             &self.call_id.to_string(),
             stored,
@@ -148,6 +176,56 @@ fn another_runs_or_another_calls_event_is_not_the_calls() {
         let stored = serde_json::to_string(&event).unwrap();
         assert!(
             matches!(kept.decide(&stored), Owed::NotTheCalls),
+            "{stored}"
+        );
+    }
+}
+
+/// A sampling call's own `llm.failure`, kept as a failure, is published,
+/// as it was kept.
+#[test]
+fn the_calls_own_failure_is_published() {
+    let kept = kept_failure();
+    let Owed::Publish(event) = kept.decide_as(Kept::Failure, &kept.stored(|_| {})) else {
+        panic!("published");
+    };
+    assert_eq!(
+        serde_json::to_value(&event).unwrap(),
+        serde_json::to_value(&kept.event).unwrap()
+    );
+}
+
+/// The kind a row keeps its copy as is the kind published: the call's
+/// `llm.response` where an `llm.failure` is kept, or the other way round,
+/// is not the call's (only a hand edit makes one), and is not published.
+#[test]
+fn a_copy_of_the_other_kind_is_not_the_calls() {
+    let response = kept();
+    let failure = kept_failure();
+    for (copy, kind) in [(&response, Kept::Failure), (&failure, Kept::Response)] {
+        let stored = copy.stored(|_| {});
+        assert!(
+            matches!(copy.decide_as(kind, &stored), Owed::NotTheCalls),
+            "{kind:?}: {stored}"
+        );
+    }
+}
+
+/// Another run's or another call's `llm.failure` is not the call's.
+#[test]
+fn another_runs_or_another_calls_failure_is_not_the_calls() {
+    let kept = kept_failure();
+    let mut another_run = kept.event.clone();
+    another_run.envelope.invocation_id = Uuid::now_v7();
+    let mut another_call = kept.event.clone();
+    let EventPayload::LlmFailure(failure) = &mut another_call.payload else {
+        unreachable!()
+    };
+    failure.call_id = Uuid::now_v7();
+    for event in [another_run, another_call] {
+        let stored = serde_json::to_string(&event).unwrap();
+        assert!(
+            matches!(kept.decide_as(Kept::Failure, &stored), Owed::NotTheCalls),
             "{stored}"
         );
     }

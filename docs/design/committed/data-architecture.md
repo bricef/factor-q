@@ -267,6 +267,17 @@ counted once as above. A drain or a halt stops a run at a step
 boundary, after the row let its copy go, so a resume after one
 publishes nothing again.
 
+A sampling or elicitation call, made while the tool that asked for
+it runs, fails without ending the run. Its row keeps its
+`llm.failure` as an agent turn's does, but lets it go once the
+publish returns, as a successful call's row does, since the run goes
+on ([#1167](https://github.com/bricef/factor-q/issues/1167)). A stop
+at such a call's publish leaves the tool's row `dispatched`, so the
+run is ambiguous; once an operator's `fq invocation resume` has
+recorded the tool's interrupted result, the resume publishes what the
+call's row still keeps, its `llm.failure` or `llm.response`, before
+the run goes on, counted once as above.
+
 ### 4.3 Reducer state
 
 Between any two `step` calls, the reducer's state blob is

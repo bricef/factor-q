@@ -45,8 +45,10 @@
 //! column already holds, and `llm_dispatch` rows are never deleted: kept
 //! for good, every answer would be stored twice. Let go once published,
 //! the column holds at most the run's last answer, while it may be owed.
-//! The failed call's `llm.failure` stays: its run ends, and the
-//! reproduction of that ending publishes it once, whatever it finds.
+//! A failed agent turn's `llm.failure` stays: its run ends, and the
+//! reproduction of that ending publishes it once, whatever it finds. A
+//! failed sampling or elicitation call's run goes on, so its row lets its
+//! `llm.failure` go once published, as here (`llm_failure.rs`, issue 1167).
 
 use sqlx::Row;
 

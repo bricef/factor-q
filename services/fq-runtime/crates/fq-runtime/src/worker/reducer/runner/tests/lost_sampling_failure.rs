@@ -495,3 +495,98 @@ async fn a_resume_publishes_no_sampling_failure_that_went_out() {
     );
     assert_the_run_ended_with_its_cost_counted_once(&world, &resumed, from).await;
 }
+
+/// Which failed call's row lets its `llm.failure` go once it is out, and
+/// which a resume finds owed when the publish was lost. A sampling or
+/// elicitation call's does both: its run goes on. An agent turn's does
+/// neither: its row keeps the event for good, for the reproduction of the
+/// run's ending, which publishes it (issue 1108), and that is not this.
+#[tokio::test]
+async fn only_a_server_requests_failure_is_let_go_once_out_and_owed_when_lost() {
+    let server_requests = [
+        LlmCallOrigin::Sampling {
+            server: SIM_SAMPLING_SERVER.to_string(),
+        },
+        LlmCallOrigin::Elicitation {
+            server: SIM_SAMPLING_SERVER.to_string(),
+        },
+    ];
+    for origin in [LlmCallOrigin::AgentTurn].iter().chain(&server_requests) {
+        // The call's publishes: llm.request, llm.dispatched, llm.failure (2).
+        for lost in [false, true] {
+            let world = a_world().await;
+            let llm = model(&answers()[1..2]);
+            if lost {
+                world.sink.fail_publish_at(2);
+            }
+            let invocation_id = Uuid::now_v7();
+            let mut totals = InvocationTotals::default();
+            let mut cursor = None;
+            let request = ModelRequest {
+                model: "claude-haiku".to_string(),
+                messages: vec![Message::User {
+                    text: "sample me".to_string(),
+                }],
+                tools: Vec::new(),
+                params: RequestParams {
+                    effort: None,
+                    temperature: None,
+                    max_tokens: None,
+                },
+            };
+            let dispatched = world
+                .runner
+                .dispatch_llm(
+                    &mut InvocationCtx::new(
+                        &llm,
+                        world.agent.id(),
+                        invocation_id,
+                        &mut totals,
+                        &mut cursor,
+                    ),
+                    request,
+                    origin.clone(),
+                    None,
+                )
+                .await;
+            let case = format!("{origin:?}, the publish lost: {lost}");
+            match &dispatched {
+                Err(ExecutorError::Bus(_)) => assert!(lost, "{case}"),
+                Ok(Err(_)) => assert!(!lost, "{case}"),
+                _ => panic!("{case}: the call fails, or its publish does"),
+            }
+            let inv = invocation_id.to_string();
+            let rows = world
+                .store
+                .list_llm_dispatches_for_invocation(&inv)
+                .await
+                .unwrap();
+            let [row] = &rows[..] else {
+                panic!("{case}: one row: {rows:?}");
+            };
+            let kept = world
+                .store
+                .llm_failure_event(&inv, &row.request_id)
+                .await
+                .unwrap();
+            let owed = world.store.unpublished_llm_failures(&inv).await.unwrap();
+            let server_request = *origin != LlmCallOrigin::AgentTurn;
+            assert_eq!(
+                kept.is_some(),
+                lost || !server_request,
+                "{case}: the row keeps its llm.failure"
+            );
+            assert_eq!(
+                owed.iter()
+                    .map(|(request_id, _)| request_id.as_str())
+                    .collect::<Vec<_>>(),
+                if lost && server_request {
+                    vec![row.request_id.as_str()]
+                } else {
+                    vec![]
+                },
+                "{case}: what a resume finds owed"
+            );
+        }
+    }
+}
