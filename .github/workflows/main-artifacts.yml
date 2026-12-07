@@ -48,17 +48,17 @@ jobs:
     name: Build & publish main-latest
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       # Keep in lockstep with rust-toolchain.toml (#102).
-      - uses: dtolnay/rust-toolchain@1.95.0
+      - uses: dtolnay/rust-toolchain@1961bfc0c4a8bf07e0a0c98e1e2459c642ea70a0 # 1.95.0
         with:
           targets: x86_64-unknown-linux-musl
       # Unified workspace at the repo root (#194) — rust-cache's default.
-      - uses: Swatinem/rust-cache@v2
-      - uses: actions/setup-go@v7
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: adapters/github-watcher/go.mod
-      - uses: extractions/setup-just@v4
+      - uses: extractions/setup-just@53165ef7e734c5c07cb06b3c8e7b647c5aa16db3 # v4.0.0
       # musl needs its C toolchain for the bundled SQLite.
       - run: sudo apt-get update && sudo apt-get install -y musl-tools
       - run: just build-release x86_64-unknown-linux-musl
@@ -73,7 +73,7 @@ jobs:
       # The images, from the binaries built above. The tag is the same
       # twelve-hex commit `fq --version` stamps, so `docker-publish` can
       # check the image content against the tag before anything is pushed.
-      - uses: docker/login-action@v4
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
         with:
           registry: ghcr.io
           username: ${{ github.actor }}

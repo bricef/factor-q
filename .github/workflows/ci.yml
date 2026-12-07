@@ -67,8 +67,8 @@ jobs:
       coupling: ${{ steps.filter.outputs.coupling }}
       docker: ${{ steps.filter.outputs.docker }}
     steps:
-      - uses: actions/checkout@v7
-      - uses: dorny/paths-filter@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: dorny/paths-filter@ceb8a2b8f2d89434be7ff52d3de7ec3738c5cc9d # v4.0.3
         id: filter
         with:
           # The areas themselves are declared once in .github/areas.yml —
@@ -82,13 +82,13 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       # markdownlint runs via npx inside `just lint-docs`; setup-node
       # provides npx (a Rust container / minimal runner has none).
-      - uses: actions/setup-node@v7
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: "20"
-      - uses: extractions/setup-just@v4
+      - uses: extractions/setup-just@53165ef7e734c5c07cb06b3c8e7b647c5aa16db3 # v4.0.0
       - run: just lint-docs
       # Relative-link integrity across all repo markdown (stdlib Python,
       # preinstalled on the runner).
@@ -111,15 +111,15 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
-      - uses: actions/checkout@v7
-      - uses: extractions/setup-just@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: extractions/setup-just@53165ef7e734c5c07cb06b3c8e7b647c5aa16db3 # v4.0.0
       # Keep the version ref in lockstep with rust-toolchain.toml — the
       # size ratchets parse Rust with syn (tools/fq-lint), and clippy
       # runs here, so this job needs the pinned toolchain.
-      - uses: dtolnay/rust-toolchain@1.95.0
+      - uses: dtolnay/rust-toolchain@1961bfc0c4a8bf07e0a0c98e1e2459c642ea70a0 # 1.95.0
         with:
           components: rustfmt, clippy
-      - uses: Swatinem/rust-cache@v2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       - run: just quality
 
   # The dependency gate (#406): `cargo audit` over the flat lockfile and
@@ -136,10 +136,10 @@ jobs:
   #
   # The tools are prebuilt binaries at exactly the versions the justfile
   # pins — read back with `just --evaluate`, so there is one place to bump
-  # — fetched by install-action, which verifies their checksums. The action
-  # is pinned to a full commit rather than a tag (production-readiness
-  # review, finding E2); Dependabot keeps the SHA and the version comment
-  # moving together.
+  # — fetched by install-action, which verifies their checksums. Like every
+  # action here, it is pinned to a full commit rather than a tag
+  # (production-readiness review, finding E2; #1184); Dependabot keeps the
+  # SHA and the version comment moving together.
   #
   # Enforcement: this job's result is an input to the `rust-ci` aggregator
   # below, so a red audit turns the required "Rust CI" context red.
@@ -148,10 +148,10 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
-      - uses: actions/checkout@v7
-      - uses: extractions/setup-just@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: extractions/setup-just@53165ef7e734c5c07cb06b3c8e7b647c5aa16db3 # v4.0.0
       # Keep in lockstep with rust-toolchain.toml.
-      - uses: dtolnay/rust-toolchain@1.95.0
+      - uses: dtolnay/rust-toolchain@1961bfc0c4a8bf07e0a0c98e1e2459c642ea70a0 # 1.95.0
       - id: versions
         run: >-
           echo "tools=cargo-audit@$(just --evaluate cargo_audit_version),cargo-deny@$(just --evaluate cargo_deny_version)"
@@ -186,10 +186,10 @@ jobs:
       contents: read
       pull-requests: write
     steps:
-      - uses: actions/checkout@v7
-      - uses: extractions/setup-just@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: extractions/setup-just@53165ef7e734c5c07cb06b3c8e7b647c5aa16db3 # v4.0.0
       # Keep in lockstep with rust-toolchain.toml.
-      - uses: dtolnay/rust-toolchain@1.95.0
+      - uses: dtolnay/rust-toolchain@1961bfc0c4a8bf07e0a0c98e1e2459c642ea70a0 # 1.95.0
       - id: versions
         run: >-
           echo "tools=cargo-audit@$(just --evaluate cargo_audit_version),cargo-deny@$(just --evaluate cargo_deny_version)"
@@ -228,28 +228,28 @@ jobs:
       - if: needs.changes.outputs.runtime != 'true'
         run: echo "No runtime-relevant changes — skipping the runtime build."
       - if: needs.changes.outputs.runtime == 'true'
-        uses: actions/checkout@v7
-      # Keep the version ref in lockstep with rust-toolchain.toml (#102) —
-      # rustup enforces the pin either way; matching here avoids installing
-      # a second, unused toolchain.
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      # Keep the version in lockstep with rust-toolchain.toml (#102), which
+      # says how to find the SHA for it — rustup enforces the pin either
+      # way; matching here avoids installing a second, unused toolchain.
       - if: needs.changes.outputs.runtime == 'true'
-        uses: dtolnay/rust-toolchain@1.95.0
+        uses: dtolnay/rust-toolchain@1961bfc0c4a8bf07e0a0c98e1e2459c642ea70a0 # 1.95.0
         with:
           components: rustfmt, clippy
       # Caches the unified workspace target/ at the repo root (#194) —
       # rust-cache's default workspace.
       - if: needs.changes.outputs.runtime == 'true'
-        uses: Swatinem/rust-cache@v2
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       # Installs sccache and points it at the GHA cache (reads SCCACHE_GHA_*).
       - if: needs.changes.outputs.runtime == 'true'
-        uses: mozilla-actions/sccache-action@v0.0.11
+        uses: mozilla-actions/sccache-action@fc920bf0ec8de6ee65d409111f7ec508035751ba # v0.0.11
       # The MCP integration tests spawn the reference server via npx.
       - if: needs.changes.outputs.runtime == 'true'
-        uses: actions/setup-node@v7
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: "20"
       - if: needs.changes.outputs.runtime == 'true'
-        uses: extractions/setup-just@v4
+        uses: extractions/setup-just@53165ef7e734c5c07cb06b3c8e7b647c5aa16db3 # v4.0.0
       # Install the pinned test broker (#233): tests that spawn their own
       # nats-server need the binary. Idempotent; version from .nats-version.
       - if: needs.changes.outputs.runtime == 'true'
@@ -278,19 +278,19 @@ jobs:
       - if: needs.changes.outputs.store != 'true'
         run: echo "No store-relevant changes — skipping the store build."
       - if: needs.changes.outputs.store == 'true'
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       # Same lockstep note as runtime-ci: match rust-toolchain.toml.
       - if: needs.changes.outputs.store == 'true'
-        uses: dtolnay/rust-toolchain@1.95.0
+        uses: dtolnay/rust-toolchain@1961bfc0c4a8bf07e0a0c98e1e2459c642ea70a0 # 1.95.0
         with:
           components: rustfmt, clippy
       # Unified workspace at the repo root (#194) — rust-cache's default.
       - if: needs.changes.outputs.store == 'true'
-        uses: Swatinem/rust-cache@v2
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       - if: needs.changes.outputs.store == 'true'
-        uses: mozilla-actions/sccache-action@v0.0.11
+        uses: mozilla-actions/sccache-action@fc920bf0ec8de6ee65d409111f7ec508035751ba # v0.0.11
       - if: needs.changes.outputs.store == 'true'
-        uses: extractions/setup-just@v4
+        uses: extractions/setup-just@53165ef7e734c5c07cb06b3c8e7b647c5aa16db3 # v4.0.0
       # No Node toolchain needed. The grant-bus test spawns its own private
       # broker (#233); `just store-ci` provisions the pinned nats-server via
       # its `install-nats` dependency.
@@ -345,19 +345,19 @@ jobs:
       - if: needs.changes.outputs.runtime != 'true' && needs.changes.outputs.dashboard != 'true'
         run: echo "No dashboard-relevant changes — skipping the dashboard build."
       - if: needs.changes.outputs.runtime == 'true' || needs.changes.outputs.dashboard == 'true'
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       # Keep in lockstep with rust-toolchain.toml (#102).
       - if: needs.changes.outputs.runtime == 'true' || needs.changes.outputs.dashboard == 'true'
-        uses: dtolnay/rust-toolchain@1.95.0
+        uses: dtolnay/rust-toolchain@1961bfc0c4a8bf07e0a0c98e1e2459c642ea70a0 # 1.95.0
         with:
           components: rustfmt, clippy
       # Unified workspace at the repo root (#194) — rust-cache's default.
       - if: needs.changes.outputs.runtime == 'true' || needs.changes.outputs.dashboard == 'true'
-        uses: Swatinem/rust-cache@v2
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       - if: needs.changes.outputs.runtime == 'true' || needs.changes.outputs.dashboard == 'true'
-        uses: mozilla-actions/sccache-action@v0.0.11
+        uses: mozilla-actions/sccache-action@fc920bf0ec8de6ee65d409111f7ec508035751ba # v0.0.11
       - if: needs.changes.outputs.runtime == 'true' || needs.changes.outputs.dashboard == 'true'
-        uses: extractions/setup-just@v4
+        uses: extractions/setup-just@53165ef7e734c5c07cb06b3c8e7b647c5aa16db3 # v4.0.0
       # Hermetic — the router tests spin their own read service over a
       # temp DB; no broker, no Node.
       - if: needs.changes.outputs.runtime == 'true' || needs.changes.outputs.dashboard == 'true'
@@ -394,19 +394,19 @@ jobs:
       - if: needs.changes.outputs.runtime != 'true' && needs.changes.outputs.dashboard != 'true'
         run: echo "No dashboard-relevant changes — skipping the dashboard e2e suite."
       - if: needs.changes.outputs.runtime == 'true' || needs.changes.outputs.dashboard == 'true'
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       # Keep in lockstep with rust-toolchain.toml (#102).
       - if: needs.changes.outputs.runtime == 'true' || needs.changes.outputs.dashboard == 'true'
-        uses: dtolnay/rust-toolchain@1.95.0
+        uses: dtolnay/rust-toolchain@1961bfc0c4a8bf07e0a0c98e1e2459c642ea70a0 # 1.95.0
         with:
           components: rustfmt, clippy
       # Unified workspace at the repo root (#194) — rust-cache's default.
       - if: needs.changes.outputs.runtime == 'true' || needs.changes.outputs.dashboard == 'true'
-        uses: Swatinem/rust-cache@v2
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       - if: needs.changes.outputs.runtime == 'true' || needs.changes.outputs.dashboard == 'true'
-        uses: mozilla-actions/sccache-action@v0.0.11
+        uses: mozilla-actions/sccache-action@fc920bf0ec8de6ee65d409111f7ec508035751ba # v0.0.11
       - if: needs.changes.outputs.runtime == 'true' || needs.changes.outputs.dashboard == 'true'
-        uses: extractions/setup-just@v4
+        uses: extractions/setup-just@53165ef7e734c5c07cb06b3c8e7b647c5aa16db3 # v4.0.0
       # Install the pinned test broker (#233): the suite spawns its own
       # nats-server. Idempotent; version from .nats-version.
       - if: needs.changes.outputs.runtime == 'true' || needs.changes.outputs.dashboard == 'true'
@@ -438,20 +438,20 @@ jobs:
       - if: needs.changes.outputs.dashboard != 'true'
         run: echo "No dashboard changes — skipping screenshots."
       - if: needs.changes.outputs.dashboard == 'true'
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       # Keep in lockstep with rust-toolchain.toml (#102).
       - if: needs.changes.outputs.dashboard == 'true'
-        uses: dtolnay/rust-toolchain@1.95.0
+        uses: dtolnay/rust-toolchain@1961bfc0c4a8bf07e0a0c98e1e2459c642ea70a0 # 1.95.0
       # Unified workspace at the repo root (#194) — rust-cache's default.
       - if: needs.changes.outputs.dashboard == 'true'
-        uses: Swatinem/rust-cache@v2
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       - if: needs.changes.outputs.dashboard == 'true'
-        uses: extractions/setup-just@v4
+        uses: extractions/setup-just@53165ef7e734c5c07cb06b3c8e7b647c5aa16db3 # v4.0.0
       # ubuntu-latest ships google-chrome; the script resolves it.
       - if: needs.changes.outputs.dashboard == 'true'
         run: just dashboard-screenshots
       - if: needs.changes.outputs.dashboard == 'true'
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: dashboard-screenshots
           path: dist/dashboard-screenshots/*.png
@@ -493,14 +493,14 @@ jobs:
       contents: read
       pull-requests: write
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           # Full history: the script resolves the merge base and materialises
           # it as a worktree. The default depth-1 checkout has neither.
           fetch-depth: 0
       # Keep in lockstep with rust-toolchain.toml — fq-lint parses Rust with syn.
-      - uses: dtolnay/rust-toolchain@1.95.0
-      - uses: Swatinem/rust-cache@v2
+      - uses: dtolnay/rust-toolchain@1961bfc0c4a8bf07e0a0c98e1e2459c642ea70a0 # 1.95.0
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       - run: >-
           bash scripts/coupling-pr-comment.sh
           "${{ github.event.pull_request.number }}"
@@ -526,7 +526,7 @@ jobs:
       contents: read
       pull-requests: write
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           # Full history: the script counts from the merge base.
           fetch-depth: 0
@@ -546,8 +546,8 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
-      - uses: actions/checkout@v7
-      - uses: extractions/setup-just@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: extractions/setup-just@53165ef7e734c5c07cb06b3c8e7b647c5aa16db3 # v4.0.0
       - run: just ops-ci
 
   go-ci:
@@ -559,13 +559,13 @@ jobs:
       - if: needs.changes.outputs.go != 'true'
         run: echo "No Go-relevant changes — skipping the build."
       - if: needs.changes.outputs.go == 'true'
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - if: needs.changes.outputs.go == 'true'
-        uses: actions/setup-go@v7
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: adapters/github-watcher/go.mod
       - if: needs.changes.outputs.go == 'true'
-        uses: extractions/setup-just@v4
+        uses: extractions/setup-just@53165ef7e734c5c07cb06b3c8e7b647c5aa16db3 # v4.0.0
       - if: needs.changes.outputs.go == 'true'
         run: just go-ci
 
@@ -591,20 +591,20 @@ jobs:
       - if: needs.changes.outputs.docker != 'true'
         run: echo "No Docker-relevant changes — skipping the image build."
       - if: needs.changes.outputs.docker == 'true'
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       # Keep in lockstep with rust-toolchain.toml and main-artifacts.yml.
       - if: needs.changes.outputs.docker == 'true'
-        uses: dtolnay/rust-toolchain@1.95.0
+        uses: dtolnay/rust-toolchain@1961bfc0c4a8bf07e0a0c98e1e2459c642ea70a0 # 1.95.0
         with:
           targets: x86_64-unknown-linux-musl
       - if: needs.changes.outputs.docker == 'true'
-        uses: Swatinem/rust-cache@v2
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       - if: needs.changes.outputs.docker == 'true'
-        uses: actions/setup-go@v7
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: adapters/github-watcher/go.mod
       - if: needs.changes.outputs.docker == 'true'
-        uses: extractions/setup-just@v4
+        uses: extractions/setup-just@53165ef7e734c5c07cb06b3c8e7b647c5aa16db3 # v4.0.0
       - if: needs.changes.outputs.docker == 'true'
         run: sudo apt-get update && sudo apt-get install -y musl-tools
       - if: needs.changes.outputs.docker == 'true'
