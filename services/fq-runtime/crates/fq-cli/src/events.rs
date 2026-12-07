@@ -571,6 +571,43 @@ mod tests {
         }
     }
 
+    /// An `llm.response` the broker refused whole went out without its
+    /// parts (#1017). Its line says so, with the whole event's size and the
+    /// broker's limit, so the tail never shows it as a turn that said
+    /// nothing; a response that went out whole reads as it always did.
+    #[test]
+    fn a_response_without_its_parts_says_its_parts_were_withheld() {
+        use fq_ops::events::{LlmResponsePayload, StopReason, TokenUsage, WithheldParts};
+
+        let line = |parts_withheld| {
+            event_summary(&fq_ops::events::Event::system(
+                uuid::Uuid::now_v7(),
+                EventPayload::LlmResponse(LlmResponsePayload {
+                    round: 1,
+                    call_id: uuid::Uuid::now_v7(),
+                    parts: Vec::new(),
+                    stop_reason: StopReason::EndTurn,
+                    usage: TokenUsage {
+                        input_tokens: 10_000,
+                        output_tokens: 2_000,
+                        ..TokenUsage::default()
+                    },
+                    origin: Default::default(),
+                    parts_withheld,
+                }),
+            ))
+        };
+        assert_eq!(line(None), "llm.response tokens=10000/2000 stop=EndTurn");
+        assert_eq!(
+            line(Some(WithheldParts {
+                size_bytes: 1_153_433,
+                limit_bytes: 1_048_576,
+            })),
+            "llm.response tokens=10000/2000 stop=EndTurn parts withheld: the event was \
+             1153433 bytes, over the broker max_payload of 1048576"
+        );
+    }
+
     /// The tail's preamble, in the domain's terms rather than the
     /// transport's. It travelled with the daemon's Event atom while
     /// the filter and the handler shared a crate; the sentence is the

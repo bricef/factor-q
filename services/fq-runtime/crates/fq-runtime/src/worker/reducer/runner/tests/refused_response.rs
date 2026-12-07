@@ -502,11 +502,13 @@ async fn a_resume_under_a_lower_limit_counts_a_response_that_went_out_whole_once
     assert_the_cost_reports_count_the_call_once(&world, &events).await;
 }
 
-/// The run ended on the refusal, so its row is finished, and it keeps the
-/// whole `llm.response`, as every row keeps one until its publish returns:
-/// nothing resumes a run that has ended, so nothing publishes it again.
+/// The run ended on the refusal, so its row is finished. It keeps, as its
+/// copy of the call's `llm.response`, the event that went out without its
+/// parts, which is what says, to a resume, that the live run met the
+/// refusal; the answer itself stays in the row's `response`. Nothing
+/// resumes a run that has ended, so nothing publishes the copy again.
 #[tokio::test]
-async fn an_ended_runs_row_keeps_the_whole_response_and_nothing_publishes_it() {
+async fn an_ended_runs_row_keeps_its_response_without_parts_and_nothing_publishes_it() {
     let world = a_limited_world().await;
     let outcome = world.run_with(&model()).await;
     assert!(
@@ -521,12 +523,26 @@ async fn an_ended_runs_row_keeps_the_whole_response_and_nothing_publishes_it() {
         .await
         .unwrap();
     let [(_, stored)] = &kept[..] else {
-        panic!("the row keeps the whole response: {kept:?}");
+        panic!("the row keeps a copy: {kept:?}");
     };
     assert_same_event(
         &Event::from_wire(stored.as_bytes()).unwrap(),
-        &whole,
-        "the row keeps the whole llm.response",
+        &copies_in_its_place(&world.sink.events(), &whole, LIMIT)[0],
+        "the row keeps the llm.response that went out without its parts",
+    );
+    let rows = world
+        .store
+        .list_llm_dispatches_for_invocation(&invocation_id.to_string())
+        .await
+        .unwrap();
+    let [row] = &rows[..] else {
+        panic!("one call: {rows:?}");
+    };
+    assert!(
+        row.response
+            .as_deref()
+            .is_some_and(|response| response.contains(&"s".repeat(2 * LIMIT))),
+        "the answer stays in the row's response"
     );
     assert!(
         world
@@ -551,3 +567,7 @@ async fn an_ended_runs_row_keeps_the_whole_response_and_nothing_publishes_it() {
     );
     assert_eq!(world.sink.events().len(), before, "and publishes nothing");
 }
+
+// What a resume does with a run whose response went out without its parts,
+// and a broker that refuses that event too (the review of PR 1201).
+mod resume;
