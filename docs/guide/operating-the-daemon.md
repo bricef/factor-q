@@ -541,6 +541,25 @@ A second drop changes nothing. The drop writes no archive record: the
 worker's archive brings the run's real final state, so a run dropped as
 it finishes keeps that state, and its record agrees with its row.
 
+A drop keeps the run's cost on the stream
+([#1169](https://github.com/bricef/factor-q/issues/1169)). A run whose
+last model call was billed, and whose daemon stopped or lost the broker
+as that call's `llm.response` or `llm.failure` went out, keeps the event
+on the call's row in the worker's log, for a resume to publish. When the
+daemon you drop the run on holds that row in flight and is not driving
+the run, it publishes the kept event first, the same event under the
+same id, so `fq costs` counts the call once whether or not the first copy
+had gone out. If that publish fails, the drop is refused with nothing of
+it recorded; drop the run again once the broker is back. The drop's
+event then carries the run's totals as its rows record them: the model
+calls that produced an outcome, the tool calls that completed, and what
+every completed model call cost. It leaves them out, rather than say
+zero, when the daemon cannot know them: no row of the run is there, the
+run had already ended (its own ending carries them), or the daemon was
+driving it, since a live run finishes the step it is on after the drop.
+Those totals are a copy for whoever reads the run's ending; `fq costs`
+sums the calls' own events, as it always has.
+
 Until the archive lands, the drop's ending is provisional. If the run
 reached its own ending first, whichever the control plane folds first,
 its `completed` or `failed`, or an archive saying `completed`, replaces
@@ -563,7 +582,8 @@ first and the run had failed by itself, the row reads ended by the
 drop.
 
 `fq invocation drop` succeeds whenever the run exists, one that has
-already ended included, and says what this drop found. It reads its own
+already ended included, unless an event the run's rows keep could not be
+published first (above), and says what this drop found. It reads its own
 event's time against the ending on the row read back at the drop's
 receipt:
 

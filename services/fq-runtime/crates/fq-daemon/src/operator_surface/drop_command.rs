@@ -22,7 +22,8 @@ pub(super) struct DropDeps {
 
 /// Drop `input`'s invocation for the caller `call` names: hold it if it is
 /// queued, arm a halt on it if this daemon drives it and `live` is set,
-/// say what archive to expect, publish the drop, and return the receipt.
+/// say what archive to expect, publish what the run's rows keep for a
+/// resume and read its totals, publish the drop, and return the receipt.
 pub(super) async fn drop_command(
     deps: &DropDeps,
     runner: &(impl DriveHalts + Sync),
@@ -56,10 +57,12 @@ pub(super) async fn drop_command(
         &input.invocation_id,
     )
     .await;
+    let totals = owed_before_the_drop(runner, &input.invocation_id).await?;
     let record = fq_runtime::control_plane::operator::DropRecord {
         reason: input.reason.clone(),
         requested_by,
         archive: Some(archive),
+        totals,
     };
     // The edge implementing an op IS the runtime boundary, not a
     // call point to flip.
@@ -109,6 +112,33 @@ pub(super) async fn drop_command(
         watermarks: [(fq_ops::Domain::Event, result.event_seq)]
             .into_iter()
             .collect(),
+    })
+}
+
+/// What the run's rows keep for a resume goes out before the drop, and the
+/// run's totals come back for the drop to carry (issue 1169): the drop's
+/// fold finishes the run's row, and nothing resumes a finished row, so an
+/// event the drop left kept would never reach the stream, and its call's
+/// cost no cost report. Asked after the hold and the arm, so a queued or
+/// deferred run cannot start meanwhile, and the runner says whether it is
+/// driving the run. A publish or a read that fails refuses the drop with
+/// nothing of it published, and the run is left for a later drop or start.
+async fn owed_before_the_drop(
+    runner: &(impl DriveHalts + Sync),
+    invocation_id: &str,
+) -> Result<Option<fq_runtime::events::RecordedTotals>, WireError> {
+    let refuse = |message: String| WireError::InvalidInput {
+        op: "invocation.drop".into(),
+        message,
+    };
+    let id = uuid::Uuid::parse_str(invocation_id)
+        .map_err(|_| refuse(format!("invalid invocation id `{invocation_id}`")))?;
+    runner.before_drop(id).await.map_err(|err| {
+        refuse(format!(
+            "invocation {id} was not dropped: what its rows keep for a resume could not be read \
+             and published first ({err}); nothing of the drop was published, so retry once the \
+             broker and the worker's store answer"
+        ))
     })
 }
 

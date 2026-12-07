@@ -1496,6 +1496,7 @@ async fn a_dead_lettered_trigger_whose_run_is_then_dropped_keeps_its_reason() {
         reason: None,
         requested_by: None,
         archive: None,
+        totals: None,
     };
     let event = Event::new(
         AgentId::new(&arena.agent).unwrap(),

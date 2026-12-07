@@ -2390,6 +2390,7 @@ fn trigger_from_state_row(row: &crate::worker::store::InvocationStateRow) -> Tri
     }
 }
 
+mod before_drop;
 mod boundary;
 mod config;
 mod deadline;

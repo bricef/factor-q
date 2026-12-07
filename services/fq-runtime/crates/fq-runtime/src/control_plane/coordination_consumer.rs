@@ -1086,6 +1086,7 @@ mod tests {
                 reason: Some("flaky network".to_string()),
                 requested_by: None,
                 archive: None,
+                totals: None,
             }),
         );
         let payload = match &event.payload {
@@ -1203,6 +1204,7 @@ mod tests {
                 reason: None,
                 requested_by: None,
                 archive: None,
+                totals: None,
             };
             let event = Event::new(
                 agent_id.clone(),
@@ -1277,6 +1279,7 @@ mod tests {
             reason: None,
             requested_by: None,
             archive: None,
+            totals: None,
         };
         let event = Event::new(
             agent_id,
@@ -1550,6 +1553,7 @@ mod tests {
                 reason: None,
                 requested_by: None,
                 archive: None,
+                totals: None,
             }),
         );
         let payload = match &event.payload {

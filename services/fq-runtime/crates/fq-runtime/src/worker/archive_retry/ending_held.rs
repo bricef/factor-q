@@ -96,12 +96,7 @@ pub(super) async fn recorded_totals(
     let tools = store
         .list_tool_dispatches_for_invocation(invocation_id)
         .await?;
-    let totals = totals_of_wal_rows(&llms, &tools);
-    Ok(RecordedTotals {
-        total_llm_calls: totals.total_llm_calls,
-        total_tool_calls: totals.total_tool_calls,
-        total_cost: totals.total_cost,
-    })
+    Ok(totals_of_wal_rows(&llms, &tools).into())
 }
 
 /// The totals the run's own ending carries, when the row stores one this
@@ -114,11 +109,7 @@ fn stored_totals(row: &InvocationStateRow) -> Option<RecordedTotals> {
             total_tool_calls: completed.total_tool_calls,
             total_cost: completed.total_cost,
         }),
-        EventPayload::Failed(failed) => Some(RecordedTotals {
-            total_llm_calls: failed.partial_totals.total_llm_calls,
-            total_tool_calls: failed.partial_totals.total_tool_calls,
-            total_cost: failed.partial_totals.total_cost,
-        }),
+        EventPayload::Failed(failed) => Some(failed.partial_totals.into()),
         _ => None,
     }
 }

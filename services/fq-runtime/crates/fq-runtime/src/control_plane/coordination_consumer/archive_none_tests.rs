@@ -91,6 +91,7 @@ impl Fixture {
                 reason: Some("the run will never start".to_string()),
                 requested_by: Some("on-call".to_string()),
                 archive,
+                totals: None,
             },
         ))
         .await;
@@ -297,6 +298,7 @@ async fn a_drop_saying_none_of_a_row_this_build_cannot_read_writes_no_record() {
                 reason: None,
                 requested_by: None,
                 archive: Some(DropArchive::WillNotCome),
+                totals: None,
             }),
         ))
         .await;
@@ -336,6 +338,7 @@ async fn a_drop_saying_none_whose_move_is_refused_writes_no_record() {
                 reason: None,
                 requested_by: None,
                 archive: Some(DropArchive::WillNotCome),
+                totals: None,
             }),
         ))
         .await;

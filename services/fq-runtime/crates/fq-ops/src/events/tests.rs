@@ -410,6 +410,7 @@ fn invocation_operator_recovered_subject_is_agent_scoped() {
             reason: Some("stuck on flaky network call".to_string()),
             requested_by: None,
             archive: None,
+            totals: None,
         }),
     );
     assert_eq!(
@@ -444,6 +445,7 @@ fn invocation_operator_recovered_payload_omits_reason_when_none() {
             reason: None,
             requested_by: None,
             archive: None,
+            totals: None,
         }),
     );
     let body = serde_json::to_value(&event.payload).unwrap();
@@ -465,6 +467,7 @@ fn a_drops_requester_and_archive_are_written_read_and_degrade() {
         reason: None,
         requested_by: Some("on-call".to_string()),
         archive: Some(DropArchive::WillNotCome),
+        totals: None,
     };
     let body = serde_json::to_value(&payload).unwrap();
     assert_eq!(body["requested_by"], "on-call");

@@ -12,6 +12,7 @@
 
 use serde::{Deserialize, Serialize};
 
+use super::InvocationTotals;
 use crate::worker::WorkerId;
 
 /// Payload for [`EventPayload::InvocationEndingHeld`](crate::events::EventPayload::InvocationEndingHeld).
@@ -69,10 +70,24 @@ pub enum EndingHeldReason {
 /// what every completed model call cost: the rule a resumed run's
 /// totals are rebuilt by. A run's duration is not among
 /// them: the duration a run's ending carries is its last attempt's, which
-/// the rows do not hold.
+/// the rows do not hold. Carried by a held ending, and by an operator's
+/// drop ([`InvocationOperatorRecoveredPayload::totals`](super::InvocationOperatorRecoveredPayload::totals)).
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 pub struct RecordedTotals {
     pub total_llm_calls: u32,
     pub total_tool_calls: u32,
     pub total_cost: f64,
+}
+
+impl From<InvocationTotals> for RecordedTotals {
+    /// The run-level copy of `totals`: the counts and the cost, without
+    /// the duration and without the split of the cost by what asked for
+    /// the call.
+    fn from(totals: InvocationTotals) -> Self {
+        Self {
+            total_llm_calls: totals.total_llm_calls,
+            total_tool_calls: totals.total_tool_calls,
+            total_cost: totals.total_cost,
+        }
+    }
 }

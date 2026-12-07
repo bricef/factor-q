@@ -56,6 +56,14 @@ impl DriveHalts for EndsBetweenTheAnswers {
     fn arm_halt(&self, _: uuid::Uuid) -> Option<fq_runtime::worker::ArmedHalt> {
         None
     }
+
+    /// The run ended: its own ending carries its totals.
+    async fn before_drop(
+        &self,
+        _: uuid::Uuid,
+    ) -> Result<Option<fq_runtime::events::RecordedTotals>, fq_runtime::ExecutorError> {
+        Ok(None)
+    }
 }
 
 /// **A live drop whose arm is lost goes through the handler and records

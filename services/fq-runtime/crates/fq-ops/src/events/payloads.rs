@@ -275,6 +275,18 @@ pub struct InvocationOperatorRecoveredPayload {
     /// takes as [`DropArchive::Pending`].
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub archive: Option<DropArchive>,
+    /// The run's totals as the publishing daemon's worker rows record
+    /// them, by the rule a resume rebuilds them by (issue 1169): set when
+    /// that daemon holds the run's rows in flight and is not driving it,
+    /// so the drop is what ends a run that will not move again. Absent
+    /// when it cannot know them: no row of the run is there, the run had
+    /// already ended and its own ending carries them, or the daemon was
+    /// driving it, and the run finishes the step it is on after the drop.
+    /// Absent too on a drop published by a build before this field. Never
+    /// zeros for "not known". A run-level copy: each call's cost went out
+    /// on its own event, which is what cost reports sum.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub totals: Option<RecordedTotals>,
 }
 
 /// Whether an archive of a dropped run may follow its drop

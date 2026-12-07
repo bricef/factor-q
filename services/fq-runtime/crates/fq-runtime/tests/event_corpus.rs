@@ -399,6 +399,7 @@ fn exemplars() -> Vec<Event> {
                 reason: Some("operator: stale".to_string()),
                 requested_by: None,
                 archive: None,
+                totals: None,
             }),
         ),
         chained(
@@ -618,6 +619,30 @@ fn variants() -> Vec<(&'static str, Event)> {
                     reason: Some("operator: stale".to_string()),
                     requested_by: Some("admin".to_string()),
                     archive: Some(fq_runtime::events::DropArchive::WillNotCome),
+                    totals: None,
+                }),
+            ),
+        ),
+        (
+            // A drop of a run whose rows the dropping daemon held, in
+            // flight, and was not driving: it carries the run's totals as
+            // those rows record them (issue 1169). The two drops above
+            // carry none, as a drop that cannot know them does; this pins
+            // the field's spelling and shape.
+            "totals",
+            chained(
+                32,
+                EventPayload::InvocationOperatorRecovered(InvocationOperatorRecoveredPayload {
+                    action: "drop".to_string(),
+                    final_phase: "failed".to_string(),
+                    reason: Some("operator: stale".to_string()),
+                    requested_by: Some("admin".to_string()),
+                    archive: Some(fq_runtime::events::DropArchive::Pending),
+                    totals: Some(RecordedTotals {
+                        total_llm_calls: 2,
+                        total_tool_calls: 1,
+                        total_cost: 0.125,
+                    }),
                 }),
             ),
         ),
