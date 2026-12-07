@@ -91,11 +91,13 @@ impl<R: Reducer + Send + Sync> ReducerRunner<R> {
     /// a reproduced failure's `failed` chains on from its `llm.failure`;
     /// `None` when nothing was owed, and the resumed chain starts fresh.
     ///
-    /// Each is measured first. One the broker would refuse for its size
-    /// goes out less its parts, with the call's cost, and the run ends on
-    /// the refusal's `failed`, with the totals its rows record (`llms`,
-    /// `tools`), as the live run would have ended (#828, issue 1017),
-    /// rather than leave it in flight for every start to refuse again.
+    /// Each is measured first, unless it went out without its parts live,
+    /// when the refusal it records decides. One refused for its size goes
+    /// out less its parts, with the call's cost, and the run ends on the
+    /// refusal's `failed`, with the totals its rows record (`llms`,
+    /// `tools`), as the live run ended (#828, issue 1017), rather than go on
+    /// or be left in flight for every start to refuse again
+    /// (`withheld.rs`).
     pub(super) async fn publish_owed(
         &self,
         agent_id: &AgentId,
@@ -148,7 +150,11 @@ impl<R: Reducer + Send + Sync> ReducerRunner<R> {
                     continue;
                 }
             };
-            if let Some(refused) = Refused::measure(&*self.config.sink, &event, stored.len()) {
+            // A copy that went out without its parts records the refusal the
+            // live run met, which decides whatever the broker's limit is now.
+            let refused = Refused::recorded_on(&event)
+                .or_else(|| Refused::measure(&*self.config.sink, &event, stored.len()));
+            if let Some(refused) = refused {
                 cursor = self
                     .publish_without_parts(&event, &refused)
                     .await?
