@@ -149,8 +149,8 @@ impl<R: Reducer + Send + Sync> ReducerRunner<R> {
     /// `failed`, carrying `totals`, as a live run's does (#828), rather
     /// than leave it in flight for every start to refuse, and returns the
     /// refusal once that is out. A resume reproducing a lost failure
-    /// publishes it so, and so does an operator's drop of a run whose last
-    /// call it is (`runner/before_drop.rs`, issue 1169).
+    /// publishes it so, and so does an operator's drop of the run, found by
+    /// the same rule (`runner/before_drop.rs`, issue 1169).
     pub(super) async fn publish_kept_failure(
         &self,
         cursor: &mut Option<Uuid>,

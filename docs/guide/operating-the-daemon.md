@@ -549,7 +549,10 @@ on the call's row in the worker's log, for a resume to publish. When the
 daemon you drop the run on holds that row in flight and is not driving
 the run, it publishes the kept event first, the same event under the
 same id, so `fq costs` counts the call once whether or not the first copy
-had gone out. If that publish fails, the drop is refused with nothing of
+had gone out. It publishes what a resume would: a kept `llm.response`,
+a sampling or elicitation call's kept `llm.failure`
+([#1167](https://github.com/bricef/factor-q/issues/1167)), and the
+`llm.failure` of an agent turn the run failed on. If that publish fails, the drop is refused with nothing of
 it recorded; drop the run again once the broker is back. If the daemon
 cannot read its worker store, it cannot check what any run's rows keep,
 so it refuses every drop of a run it is not driving, one with no rows

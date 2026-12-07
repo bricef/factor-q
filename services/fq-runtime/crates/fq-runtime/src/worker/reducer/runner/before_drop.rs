@@ -1,8 +1,10 @@
 //! What an operator's drop owes the stream before it goes out (issue 1169).
 //!
 //! A model call keeps on its WAL row the event that carries what the call
-//! cost: its `llm.failure` for good (issue 1108), its `llm.response` until
-//! that event's publish returns (issue 1168). A run whose drive ended at
+//! cost: an agent turn's `llm.failure` for good (issue 1108), its
+//! `llm.response` (issue 1168), or a sampling or elicitation call's
+//! `llm.failure` (issue 1167), until that event's publish returns. A run
+//! whose drive ended at
 //! that publish, to a bus fault or a stop, is left in flight with the
 //! call's cost on no event, and a resume publishes what the row keeps
 //! before the run goes on. A drop ends the run instead: its fold marks the
@@ -40,6 +42,7 @@
 use tracing::warn;
 use uuid::Uuid;
 
+use super::replay::agent_turn_llm_rows;
 use super::{ReducerRunner, map_store_err};
 use crate::agent::AgentId;
 use crate::events::{FailureKind, InvocationTotals, RecordedTotals};
@@ -116,9 +119,12 @@ impl<R: Reducer + Send + Sync> ReducerRunner<R> {
     }
 
     /// Publish what the run's rows keep, as a resume does: every
-    /// `llm.response` still kept, letting each go once it is out, then the
-    /// `llm.failure` of a last call that failed (`owed_failure`). Each goes
-    /// out under its own parent, as it did the first time.
+    /// `llm.response` and every sampling or elicitation call's
+    /// `llm.failure` still kept (`publish_owed`), letting each go once it
+    /// is out, then the `llm.failure` of an agent turn whose failure the
+    /// run's ending has not reproduced (`owed_failure`). The two never name
+    /// the same row. Each goes out under its own parent, as it did the
+    /// first time.
     async fn publish_kept(
         &self,
         agent_id: &AgentId,
@@ -138,22 +144,22 @@ impl<R: Reducer + Send + Sync> ReducerRunner<R> {
     }
 }
 
-/// The failed call whose `llm.failure` may not be on the stream: the run's
-/// last model call, `llms` being the run's rows in the order the calls
-/// began, when it failed and no deferral was decided on it.
+/// The failed call whose `llm.failure` may not be on the stream, by the
+/// rule a resume finds the failure it reproduces by (`resume` in
+/// `runner.rs`): an agent turn whose row closed failed, with no deferral
+/// stamped on it. Such a failure ends its run, so a run still in flight
+/// has at most one, wherever its row sits among the others; the rule does
+/// not read the rows' order, which their wall-clock `intent_at` would make
+/// wrong across a step of the clock. A deferral is stamped on its row only
+/// after the call's `llm.failure` went out.
 ///
-/// **Only the last call can owe one,** for the reason only the last can
-/// owe an `llm.response` (`runner/owed_response.rs`): a run awaits each
-/// publish before it does anything else, and an error from it ends the
-/// run's drive. A failed row keeps its event for good, so every earlier
-/// failed call keeps one that went out; publishing those again would put a
-/// second copy on the stream for nothing. A deferral is stamped on its row
-/// only after the call's `llm.failure` went out. The last call is any
-/// call: an agent turn whose failure ended the run's drive before its
-/// `failed`, or a sampling or elicitation call, which fails without ending
-/// the run, whose drive ended at its publish.
+/// A sampling or elicitation call's failure is not one of these: it does
+/// not end the run, and its row lets its event go once it is out (issue
+/// 1167). One its row still keeps is `publish_owed`'s, as on resume, and
+/// a row closed before that fix may keep one that went out, which this
+/// rule would publish again.
 fn owed_failure(llms: &[LlmDispatchRow]) -> Option<&LlmDispatchRow> {
-    llms.last().filter(|row| {
+    agent_turn_llm_rows(llms).find(|row| {
         row.status == DispatchStatus::Completed
             && row.is_error == Some(true)
             && row.deferred_at.is_none()
