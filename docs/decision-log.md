@@ -14,6 +14,67 @@ back, or making an operational choice with a known cost.
 - **Risks:** a decision that leaves a security exposure open is also a row
   in the [risk register](../SECURITY.md#risk-register).
 
+## 2026-12-07: Accept RUSTSEC-2026-0620 (`curve25519-dalek` 4.1.3's AVX-512 backend)
+
+- **Decision.** Accept the advisory until factor-q can move to
+  `curve25519-dalek` 5.1 or later.
+  - `deny.toml` ignores it, with its reason. That one list is shared by
+    `cargo deny` and `cargo audit` (see `just audit`).
+- **The finding.**
+  - RUSTSEC-2026-0620, published 2026-11-29: on the AVX-512 backend of
+    `curve25519-dalek`, a scalar multiplication on an attacker-chosen
+    point can give a wrong result. Versions 1.1.0 to 5.0.0 are affected,
+    and 5.1.0 fixes it. The `serial`, `fiat` and `simd` (AVX2) backends
+    are not affected.
+  - For `ed25519-dalek` the advisory's stated worst case is that a valid
+    signature under an attacker-chosen public key verifies as invalid.
+  - factor-q links 4.1.3 through `ed25519-dalek` 2.2.0, which
+    `biscuit-auth` 6.0.0 (the edge's and the store's tokens) and `nkeys`
+    0.4.5 (through `async-nats` 0.53.0) both need.
+- **Why it cannot be fixed by an upgrade.**
+  - 5.1 needs `ed25519-dalek` 3. On 2026-12-07 no stable `biscuit-auth`
+    allows it: 6.0.0 needs `ed25519-dalek` 2, and only the release
+    candidate 7.0.0-rc.1 moves to 3.
+  - `async-nats` 0.53.0, the latest, requires `nkeys` 0.4, and every
+    `nkeys` 0.4 needs `ed25519-dalek` 2. `nkeys` 0.5 and 0.6 move to 3,
+    but no `async-nats` release allows them yet.
+  - Both paths have to move: either alone leaves 4.1.3 in the lockfile.
+    There is no fixed 4.x release.
+- **Why it is acceptable.**
+  - No build factor-q makes contains the affected code. In 4.1.3 the
+    AVX-512 backend is compiled only under `cfg(nightly)`, which its
+    build script sets only when the compiler is a nightly one. factor-q
+    builds on the stable toolchain pinned in `rust-toolchain.toml`, and
+    the release workflow and the container image use the same pin. The
+    build script's output for this workspace reads
+    `curve25519_dalek_backend="simd"` with no `nightly`.
+  - On x86_64 that `simd` backend runs AVX2 when the CPU has it and serial
+    code otherwise. The aarch64 targets get the `serial` backend, and the
+    advisory names x86_64 as the only affected architecture.
+  - Were it compiled in, it would reach signature verification of edge and
+    store tokens, where a block added by attenuation is signed with a key
+    of its author's choosing. Signing and key generation use the fixed
+    base point's precomputed table instead. `nkeys` is linked but never
+    called: factor-q authenticates to NATS with a token or not at all.
+  - Even then, the stated worst case rejects a valid signature; it does
+    not accept a forged one.
+- **Cost.**
+  - The protection is a build property, not code: a build made with a
+    nightly compiler and run on a CPU with AVX-512 IFMA and VL would
+    contain the bug.
+  - One more entry in a list that is meant to stay short.
+- **Revisit when** any of:
+  - a stable `biscuit-auth` and an `async-nats` release both allow
+    `ed25519-dalek` 3 ([#1192](https://github.com/bricef/factor-q/issues/1192));
+  - factor-q's toolchain pin moves to nightly, or a shipped binary is
+    built with one;
+  - an advisory is published against the `serial` or `simd` backends of
+    `curve25519-dalek` 4.x: this acceptance does not cover it.
+- **Recorded in:**
+  - [risk register](../SECURITY.md#risk-register) R11;
+  - the `RUSTSEC-2026-0620` entry in `deny.toml`;
+  - [#1192](https://github.com/bricef/factor-q/issues/1192).
+
 ## 2026-11-17: Accept RUSTSEC-2026-0543 and RUSTSEC-2026-0542 (`chrono` and `humantime` are unmaintained)
 
 - **Decision.** Accept both advisories until factor-q links neither crate.
