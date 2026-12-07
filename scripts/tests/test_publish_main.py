@@ -1,0 +1,233 @@
+"""scripts/publish-main.sh, driven against a fake `gh` and `git`.
+
+The script only runs for real on `main`, after a merge, so this is where
+what it publishes is pinned: `main-latest` ends at the commit, holding the
+bundle built there, as a pre-release, with nothing else left behind.
+
+The fakes model the part of GitHub the script touches, in one JSON file:
+releases (published, or a draft under a pending tag that is not created
+until the draft is published) and tags. They follow `gh` 2.102's own
+behaviour, read from its source: `release create` with assets and no
+`--draft` makes a draft, uploads, then publishes, and deletes the draft if
+an upload fails; with `--draft`, a failed upload leaves the draft behind.
+Where `gh` finds a draft by its pending tag and several drafts share it,
+the fake returns the oldest, so a script that reuses a draft's name cannot
+pass by luck. Publishing a release whose tag already exists keeps the tag
+where it is, as GitHub does. A call the fakes do not model fails the test.
+
+    just test-publish-main        (a phase of `just quality`)
+"""
+
+import json
+import os
+import pathlib
+import shutil
+import subprocess
+import tempfile
+import unittest
+
+ROOT = pathlib.Path(__file__).resolve().parents[2]
+SCRIPT = ROOT / "scripts" / "publish-main.sh"
+OLD = "0123456789ab0123456789ab0123456789ab0123"
+NEW = "fedcba9876543210fedcba9876543210fedcba98"
+NEWER = "aaaabbbbccccddddeeeeffff0000111122223333"
+BUNDLE = "factor-q-0.0.1-x86_64-unknown-linux-musl.tar.gz"
+ASSETS = sorted([BUNDLE, BUNDLE + ".sha256"])
+
+FAKE_COMMON = """\
+import json, os, sys
+STATE = os.path.join(os.environ["FAKE_GH_DIR"], "state.json")
+def load():
+    with open(STATE) as f:
+        return json.load(f)
+def save(s):
+    with open(STATE, "w") as f:
+        json.dump(s, f)
+def log(s, *event):
+    s["events"].append(list(event))
+def live(s):
+    # `main-latest` can be fetched: a published release, and its tag.
+    return "main-latest" in s["tags"] and any(
+        not r["draft"] and r["tag"] == "main-latest" for r in s["releases"])
+def die(msg, code=1):
+    sys.stderr.write(msg + "\\n")
+    sys.exit(code)
+"""
+
+FAKE_GH = "#!/usr/bin/env python3\n" + FAKE_COMMON + """\
+VALUE_FLAGS = {"--target", "--title", "--notes", "--tag", "--json"}
+BOOL_FLAGS = {"--draft", "--prerelease", "--yes"}
+
+def parse(args):
+    flags, pos, i = {}, [], 0
+    while i < len(args):
+        a = args[i]
+        if a.startswith("--") and "=" in a:
+            k, v = a.split("=", 1)
+            if k not in BOOL_FLAGS | VALUE_FLAGS:
+                die("fake gh: unmodelled flag " + k, 2)
+            flags[k] = v
+        elif a in VALUE_FLAGS:
+            flags[a] = args[i + 1]
+            i += 1
+        elif a in BOOL_FLAGS:
+            flags[a] = "true"
+        elif a.startswith("-"):
+            die("fake gh: unmodelled flag " + a, 2)
+        else:
+            pos.append(a)
+        i += 1
+    return flags, pos
+
+def find(s, tag):
+    # A published release by its tag first, then the oldest draft with it pending.
+    for r in s["releases"]:
+        if not r["draft"] and r["tag"] == tag:
+            return r
+    drafts = [r for r in s["releases"] if r["draft"] and r["tag"] == tag]
+    return min(drafts, key=lambda r: r["id"]) if drafts else None
+
+def publish(s, r):
+    if any(o is not r and not o["draft"] and o["tag"] == r["tag"] for o in s["releases"]):
+        die("HTTP 422: Validation Failed (tag_name already_exists)")
+    if r["tag"] not in s["tags"]:
+        s["tags"][r["tag"]] = r["target"] or "default-branch-head"
+    r["commit"] = s["tags"][r["tag"]]
+    r["draft"] = False
+    log(s, "publish", r["tag"], r["commit"])
+
+def upload(s, r, path):
+    with open(path) as f:
+        r["assets"].append([os.path.basename(path), f.read()])
+    log(s, "upload", os.path.basename(path), "main-latest live" if live(s) else "main-latest gone")
+
+args = sys.argv[1:]
+if args[:1] != ["release"] or len(args) < 3 or args[1] not in ("view", "delete", "create", "edit"):
+    die("fake gh: unmodelled call " + " ".join(args), 2)
+verb, (flags, pos) = args[1], parse(args[2:])
+s = load()
+r = find(s, pos[0])
+if verb == "view":
+    if r is None:
+        die("release not found")
+    print(json.dumps({"tagName": r["tag"]}))
+elif verb == "delete":
+    if r is None:
+        die("release not found")
+    s["releases"].remove(r)
+    log(s, "delete-release", r["tag"], "draft" if r["draft"] else "published")
+elif verb == "create":
+    tag, files = pos[0], pos[1:]
+    draft = flags.get("--draft") == "true"
+    while_uploading = bool(files) and not draft
+    if while_uploading and any(not o["draft"] and o["tag"] == tag for o in s["releases"]):
+        die("a release with the same tag name already exists: " + tag)
+    s["next_id"] += 1
+    r = {"id": s["next_id"], "tag": tag, "draft": True, "target": flags.get("--target"),
+         "title": flags.get("--title"), "prerelease": flags.get("--prerelease") == "true",
+         "assets": [], "commit": None}
+    s["releases"].append(r)
+    for path in files:
+        upload(s, r, path)
+    if not draft:
+        publish(s, r)
+elif verb == "edit":
+    if r is None:
+        die("release not found")
+    if "--tag" in flags:
+        r["tag"] = flags["--tag"]
+    if "--target" in flags:
+        r["target"] = flags["--target"]
+    if flags.get("--draft") == "false":
+        publish(s, r)
+save(s)
+"""
+
+FAKE_GIT = "#!/usr/bin/env python3\n" + FAKE_COMMON + """\
+args = sys.argv[1:]
+if len(args) != 3 or args[:2] != ["push", "origin"] or not args[2].startswith(":refs/tags/"):
+    die("fake git: unmodelled call " + " ".join(args), 2)
+s = load()
+name = args[2][len(":refs/tags/"):]
+if name not in s["tags"]:
+    die("error: unable to delete '" + name + "': remote ref does not exist")
+del s["tags"][name]
+log(s, "delete-tag", name)
+save(s)
+"""
+
+
+class PublishMainTest(unittest.TestCase):
+    def setUp(self):
+        self.tmp = pathlib.Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, self.tmp)
+        (self.tmp / "bin").mkdir()
+        for name, source in (("gh", FAKE_GH), ("git", FAKE_GIT)):
+            (self.tmp / "bin" / name).write_text(source)
+            (self.tmp / "bin" / name).chmod(0o755)
+        self.state = {"releases": [], "tags": {}, "next_id": 100, "events": []}
+
+    def given_main_latest_at(self, commit):
+        """A published `main-latest` at `commit`, holding the bundle built there."""
+        self.state["releases"].append({
+            "id": 1, "tag": "main-latest", "draft": False, "target": commit,
+            "title": f"main @ {commit}", "prerelease": True, "commit": commit,
+            "assets": [[name, f"bundle {commit}"] for name in ASSETS]})
+        self.state["tags"]["main-latest"] = commit
+
+    def publish(self, sha, **fakes):
+        """Run the script for `sha`, with dist/ built there; return (status, stderr).
+
+        `fakes` become FAKE_* settings for the fakes: gh_upload="fail" is FAKE_GH_UPLOAD.
+        """
+        dist = self.tmp / "dist"
+        dist.mkdir(exist_ok=True)
+        for name in ASSETS:
+            (dist / name).write_text(f"bundle {sha}")
+        (self.tmp / "state.json").write_text(json.dumps(self.state))
+        env = {**os.environ,
+               "PATH": f"{self.tmp / 'bin'}{os.pathsep}{os.environ['PATH']}",
+               "FAKE_GH_DIR": str(self.tmp),
+               "FQ_REPO_ROOT": str(self.tmp),
+               **{f"FAKE_{k.upper()}": v for k, v in fakes.items()}}
+        result = subprocess.run(["bash", str(SCRIPT), sha], env=env,
+                                capture_output=True, text=True, timeout=60)
+        self.state = json.loads((self.tmp / "state.json").read_text())
+        self.assertNotIn("unmodelled", result.stderr, result.stderr)
+        return result.returncode, result.stderr
+
+    def assert_main_latest_is(self, commit):
+        """`main-latest` is published at `commit` with the bundle built there."""
+        events = self.state["events"]
+        published = [r for r in self.state["releases"] if not r["draft"] and r["tag"] == "main-latest"]
+        self.assertEqual(len(published), 1, f"main-latest has no release; events: {events}")
+        self.assertEqual(self.state["tags"].get("main-latest"), commit, f"main-latest's tag; events: {events}")
+        self.assertEqual(published[0]["commit"], commit, "the commit main-latest's release names")
+        self.assertEqual(sorted(name for name, _ in published[0]["assets"]), ASSETS)
+        self.assertEqual({body for _, body in published[0]["assets"]}, {f"bundle {commit}"},
+                         "main-latest's assets were built at another commit")
+
+    def assert_no_draft_left(self):
+        drafts = [r["tag"] for r in self.state["releases"] if r["draft"]]
+        self.assertEqual(drafts, [], "a draft is left behind")
+
+    def test_a_publish_moves_main_latest_to_the_commit_with_its_bundle(self):
+        self.given_main_latest_at(OLD)
+        status, stderr = self.publish(NEW)
+        self.assertEqual(status, 0, stderr)
+        self.assert_main_latest_is(NEW)
+        release = next(r for r in self.state["releases"] if r["tag"] == "main-latest")
+        self.assertTrue(release["prerelease"], "main-latest is a pre-release, never the latest release")
+        self.assertEqual(release["title"], f"main @ {NEW}")
+        self.assertEqual(self.state["tags"], {"main-latest": NEW}, "no other tag is left behind")
+        self.assert_no_draft_left()
+
+    def test_a_first_publish_with_no_main_latest_yet(self):
+        status, stderr = self.publish(NEW)
+        self.assertEqual(status, 0, stderr)
+        self.assert_main_latest_is(NEW)
+        self.assert_no_draft_left()
+
+
+if __name__ == "__main__":
+    unittest.main()

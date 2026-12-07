@@ -654,6 +654,14 @@ audit:
 test-audit-main-issue:
     python3 -m unittest discover -s scripts/tests -p 'test_audit_main_issue.py'
 
+# `just publish-main` (scripts/publish-main.sh) only runs for real on main,
+# after a merge, so what it publishes is pinned here: a fake `gh` and `git`
+# that model releases, drafts and tags, no network. Stdlib unittest, a
+# phase of `just quality`.
+# Run publish-main.sh's own tests.
+test-publish-main:
+    python3 -m unittest discover -s scripts/tests -p 'test_publish_main.py'
+
 # === Code quality ===
 
 # No include!-based code splicing (postmortem of
@@ -888,6 +896,7 @@ quality:
     run_phase "test-fq-metrics" just test-fq-metrics
     run_phase "test-metrics-log" just test-metrics-log
     run_phase "test-audit-main-issue" just test-audit-main-issue
+    run_phase "test-publish-main" just test-publish-main
     run_phase "lint-sizes"   just lint-sizes
     run_phase "lint-fmt"     just lint-fmt
     run_phase "lint-clippy"  just lint-clippy

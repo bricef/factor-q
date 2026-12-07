@@ -182,6 +182,7 @@ daemon; after changing the Dockerfile, build them and run
   just test-fq-metrics        # the metrics extractor's fixture tests
   just test-metrics-log       # the measurement log's tests
   just test-audit-main-issue  # the scheduled-audit issue script's tests
+  just test-publish-main      # what publish-main leaves on main-latest
   just lint-sizes             # file, function + allow-census ratchets
   just lint-fmt               # cargo fmt --check, workspace-wide
   just lint-clippy            # clippy per crate, with each crate's features
