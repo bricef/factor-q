@@ -680,6 +680,13 @@ test-audit-main-issue:
 check-pins:
     scripts/check-pins.sh
 
+# How check-pins reads a workflow's toolchain step — a version ref, or a
+# commit SHA with the version in a comment — pinned on a scratch tree.
+# Stdlib unittest, a phase of `just quality`.
+# Run check-pins.sh's own tests.
+test-check-pins:
+    python3 -m unittest discover -s scripts/tests -p 'test_check_pins.py'
+
 # Verify vendored dashboard assets against their recorded upstream checksums.
 check-assets:
     #!/usr/bin/env bash
@@ -873,6 +880,7 @@ quality:
     source {{justfile_directory()}}/scripts/ci-timing.sh
     ci_timing_init
     run_phase "check-pins"   just check-pins
+    run_phase "test-check-pins" just test-check-pins
     run_phase "check-assets" just check-assets
     run_phase "check-schema-versions" just check-schema-versions
     run_phase "lint-sources" just lint-sources
