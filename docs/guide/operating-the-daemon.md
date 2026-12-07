@@ -550,7 +550,12 @@ daemon you drop the run on holds that row in flight and is not driving
 the run, it publishes the kept event first, the same event under the
 same id, so `fq costs` counts the call once whether or not the first copy
 had gone out. If that publish fails, the drop is refused with nothing of
-it recorded; drop the run again once the broker is back. The drop's
+it recorded; drop the run again once the broker is back. If the daemon
+cannot read its worker store, it cannot check what any run's rows keep,
+so it refuses every drop of a run it is not driving, one with no rows
+there included, as an internal error that names the worker store; drop
+again once the store answers. A `--live` drop of a run it is driving is
+not affected. Before this, such a drop went ahead. The drop's
 event then carries the run's totals as its rows record them: the model
 calls that produced an outcome, the tool calls that completed, and what
 every completed model call cost. It leaves them out, rather than say

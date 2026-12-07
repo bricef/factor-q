@@ -659,9 +659,9 @@ async fn a_drop_whose_kept_event_cannot_go_out_is_refused_and_the_next_goes_out(
     daemon.sink.clear();
 
     assert!(
-        matches!(&refused, Err(WireError::InvalidInput { message, .. })
-            if message.contains("was not dropped")),
-        "the drop is refused: {refused:?}"
+        matches!(&refused, Err(WireError::Internal { message })
+            if message.contains("was not dropped") && message.contains("could not be published")),
+        "the drop is refused, as the daemon's failure: {refused:?}"
     );
     assert!(
         !daemon
@@ -687,4 +687,52 @@ async fn a_drop_whose_kept_event_cannot_go_out_is_refused_and_the_next_goes_out(
         .await
         .unwrap_or_else(|refused| panic!("the next drop is refused: {refused:?}"));
     assert_kept_and_counted_once(&daemon, &invocation_id, &kept, billed, 1).await;
+}
+
+/// This daemon's worker store cannot be read: its runs table is out of
+/// reach. Whether a run's rows keep an event for a resume cannot be
+/// checked, so the drop of a run this daemon is not driving is refused,
+/// even one with no rows here, which a drop that read nothing as no rows
+/// would let through. The refusal is the daemon's failure, an internal
+/// error naming the store, and nothing of the drop is published.
+#[tokio::test]
+async fn a_drop_on_a_daemon_whose_worker_store_cannot_be_read_is_refused() {
+    use fq_runtime::control_plane::store::OwnerStatus;
+    let daemon = Daemon::start().await;
+    let invocation_id = uuid::Uuid::now_v7().to_string();
+    daemon
+        .control_plane
+        .upsert_invocation_ownership(
+            &invocation_id,
+            "another-daemon",
+            1_000,
+            OwnerStatus::InFlight,
+        )
+        .await
+        .unwrap();
+    let worker = fq_runtime::db::RuntimeDbPaths::under(daemon.scratch.path()).worker;
+    let pool = sqlx::SqlitePool::connect(&format!("sqlite://{}", worker.display()))
+        .await
+        .unwrap();
+    sqlx::query("ALTER TABLE invocation_state RENAME TO invocation_state_out_of_reach")
+        .execute(&pool)
+        .await
+        .unwrap();
+    pool.close().await;
+
+    let refused = daemon.drop_it(&invocation_id).await;
+
+    assert!(
+        matches!(&refused, Err(WireError::Internal { message })
+            if message.contains("worker store") && message.contains("could not be checked")),
+        "the drop is refused, as the daemon's failure, naming the store: {refused:?}"
+    );
+    assert!(
+        !daemon
+            .on_the_stream()
+            .await
+            .iter()
+            .any(|event| matches!(event.payload, EventPayload::InvocationOperatorRecovered(_))),
+        "nothing of the drop is published"
+    );
 }
