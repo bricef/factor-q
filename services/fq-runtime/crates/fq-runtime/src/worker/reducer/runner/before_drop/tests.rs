@@ -67,34 +67,57 @@ fn owed(calls: &[(Call, LlmCallOrigin)]) -> Option<String> {
     owed_failure(&rows(calls)).map(|row| row.request_id.clone())
 }
 
-/// The last call failed, and nothing was decided on it: its `llm.failure`
-/// may not be on the stream, whatever asked for the call.
+/// An agent turn that failed, with nothing decided on it, ended its run's
+/// drive before the run's `failed`: its `llm.failure` may not be on the
+/// stream.
 #[test]
-fn a_last_call_that_failed_owes_its_failure() {
+fn a_failed_agent_turn_owes_its_failure() {
     assert_eq!(
         owed(&[agent(Call::Answered), agent(Call::Failed)]).as_deref(),
         Some("call-1")
     );
+}
+
+/// The rows come in the order of their wall-clock `intent_at`, which a
+/// step of the clock can turn round: the failed turn, the run's last call,
+/// sorts before the answered one. It is owed all the same.
+#[test]
+fn a_failed_agent_turn_is_owed_wherever_the_clock_put_it() {
     assert_eq!(
-        owed(&[agent(Call::Answered), sampling(Call::Failed)]).as_deref(),
-        Some("call-1"),
-        "a sampling call's failure ends no run, and its publish can still be the last"
+        owed(&[agent(Call::Failed), agent(Call::Answered)]).as_deref(),
+        Some("call-0")
+    );
+    assert_eq!(
+        owed(&[agent(Call::Failed), agent(Call::Dispatched)]).as_deref(),
+        Some("call-0")
     );
 }
 
-/// A failed call before the last went out before the run went on: its
-/// row keeps its event for good, and a drop does not publish it again.
+/// A sampling or elicitation call's failure ends no run: one its row still
+/// keeps is `publish_owed`'s, as on resume, and this rule leaves it,
+/// wherever it sits.
 #[test]
-fn an_earlier_failure_is_owed_nothing() {
+fn a_sampling_or_elicitation_failure_is_not_this_rules() {
+    assert_eq!(owed(&[agent(Call::Answered), sampling(Call::Failed)]), None);
+    assert_eq!(owed(&[sampling(Call::Failed), agent(Call::Answered)]), None);
     assert_eq!(
-        owed(&[sampling(Call::Failed), agent(Call::Answered)]),
-        None,
-        "the last call answered"
+        owed(&[(
+            Call::Failed,
+            LlmCallOrigin::Elicitation {
+                server: "sim-server".to_string(),
+            },
+        )]),
+        None
     );
+}
+
+/// A run whose turns answered, or whose last turn has no outcome on
+/// record, owes no failure.
+#[test]
+fn a_run_with_no_failed_turn_is_owed_nothing() {
     assert_eq!(
-        owed(&[sampling(Call::Failed), agent(Call::Dispatched)]),
-        None,
-        "the last call has no outcome on record"
+        owed(&[agent(Call::Answered), agent(Call::Dispatched)]),
+        None
     );
 }
 
