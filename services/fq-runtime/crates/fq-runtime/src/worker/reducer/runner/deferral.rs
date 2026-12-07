@@ -26,6 +26,7 @@ use super::{InvocationCtx, ReducerRunner, map_store_err};
 use crate::agent::AgentId;
 use crate::events::{
     DeferralReason, Event, EventPayload, FailureKind, FailurePhase, InvocationDeferredPayload,
+    InvocationTotals,
 };
 use crate::worker::ExecutorError;
 use crate::worker::reducer::rounds::totals_of_wal_rows;
@@ -124,17 +125,8 @@ impl<R: Reducer + Send + Sync> ReducerRunner<R> {
             .unwrap_or_else(|| "provider error (no detail recorded)".to_string());
         let totals = totals_of_wal_rows(llms, tools);
         let mut cursor: Option<Uuid> = None;
-        if let Some((failure, encoded_len)) = self.stored_llm_failure(invocation_id, row).await? {
-            // An `llm.failure` the broker would refuse for its size ends the
-            // run on the refusal's `failed`, as a live run's does (#828),
-            // rather than leave it in flight for every start to refuse.
-            if let Some(refused) = Refused::measure(&*self.config.sink, &failure, encoded_len) {
-                let failed = refused.failed_event(agent_id, invocation_id, totals);
-                self.fail_mid_step(&mut cursor, agent_id, failed).await?;
-                return Err(refused.failure());
-            }
-            self.publish_chained(&mut cursor, failure).await?;
-        }
+        self.publish_kept_failure(&mut cursor, agent_id, invocation_id, row, totals)
+            .await?;
         self.emit_failed(
             agent_id,
             invocation_id,
@@ -148,6 +140,35 @@ impl<R: Reducer + Send + Sync> ReducerRunner<R> {
         Err(ExecutorError::Llm(crate::llm::LlmError::RequestFailed(
             message,
         )))
+    }
+
+    /// Publish the `llm.failure` the failed call's `row` keeps, the very
+    /// event, when it is one this build can publish as that call's
+    /// ([`Self::stored_llm_failure`]); nothing when it keeps none. One the
+    /// broker would refuse for its size ends the run on the refusal's
+    /// `failed`, carrying `totals`, as a live run's does (#828), rather
+    /// than leave it in flight for every start to refuse, and returns the
+    /// refusal once that is out. A resume reproducing a lost failure
+    /// publishes it so, and so does an operator's drop of a run whose last
+    /// call it is (`runner/before_drop.rs`, issue 1169).
+    pub(super) async fn publish_kept_failure(
+        &self,
+        cursor: &mut Option<Uuid>,
+        agent_id: &AgentId,
+        invocation_id: Uuid,
+        row: &LlmDispatchRow,
+        totals: InvocationTotals,
+    ) -> Result<(), ExecutorError> {
+        let Some((failure, encoded_len)) = self.stored_llm_failure(invocation_id, row).await?
+        else {
+            return Ok(());
+        };
+        if let Some(refused) = Refused::measure(&*self.config.sink, &failure, encoded_len) {
+            let failed = refused.failed_event(agent_id, invocation_id, totals);
+            self.fail_mid_step(cursor, agent_id, failed).await?;
+            return Err(refused.failure());
+        }
+        self.publish_chained(cursor, failure).await
     }
 
     /// The `llm.failure` the failed call's row keeps, with its length on

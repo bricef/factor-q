@@ -272,11 +272,13 @@ impl TurnFold {
             // "anything that is not completed failed" reading the
             // coordination consumer uses for ownership status.
             //
-            // `round: 0` — the drop event carries no call count, and
-            // inventing one from the fold's window would make the number
-            // depend on where the reader joined. 0 is this atom's
-            // existing "no Round to claim" reading (the opening prompt
-            // uses it).
+            // `round: 0` — a drop carries a call count only when the
+            // daemon that published it knew the run's totals (issue 1169),
+            // never for a run it was driving, and inventing one from the
+            // fold's window would make the number depend on where the
+            // reader joined. 0 is this atom's existing "no Round to claim"
+            // reading (the opening prompt uses it), the same for every
+            // drop, with totals or without.
             EventPayload::InvocationOperatorRecovered(p) => Some(base(
                 0,
                 None,
@@ -722,6 +724,7 @@ mod tests {
                         reason: reason.map(str::to_string),
                         requested_by: None,
                         archive: None,
+                        totals: None,
                     },
                 ),
             )

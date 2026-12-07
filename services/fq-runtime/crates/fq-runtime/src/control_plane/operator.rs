@@ -14,7 +14,7 @@ use crate::control_plane::projection::ProjectionStore;
 use crate::control_plane::projection::store::StoreError;
 use crate::control_plane::store::{ControlPlaneStore, ControlPlaneStoreError};
 use crate::events::{
-    DropArchive, Event, EventPayload, InvocationOperatorRecoveredPayload, subjects,
+    DropArchive, Event, EventPayload, InvocationOperatorRecoveredPayload, RecordedTotals, subjects,
 };
 
 /// Outcome of a successful [`drop_invocation`].
@@ -30,7 +30,7 @@ pub struct DropResult {
 }
 
 /// What a drop's event records beside the drop itself.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq)]
 pub struct DropRecord {
     /// The operator's reason: free-form, for audit.
     pub reason: Option<String>,
@@ -40,6 +40,9 @@ pub struct DropRecord {
     /// Whether an archive of the run may follow the drop. `None`: not
     /// recorded, which a reader takes as pending (issue 1070).
     pub archive: Option<DropArchive>,
+    /// The run's totals as this daemon's worker rows record them, from
+    /// `ReducerRunner::before_drop`. `None`: not known here (issue 1169).
+    pub totals: Option<RecordedTotals>,
 }
 
 impl DropRecord {
@@ -143,6 +146,7 @@ pub async fn drop_invocation(
             reason: record.reason.clone(),
             requested_by: record.requested_by.clone(),
             archive: record.archive,
+            totals: record.totals,
         }),
     );
     let event_id = event.envelope.event_id.to_string();

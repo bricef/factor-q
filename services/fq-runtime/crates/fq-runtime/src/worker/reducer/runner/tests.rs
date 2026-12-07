@@ -58,6 +58,10 @@ mod lost_response;
 // the operator's resume, on the harness of the lost failure (issue 1167).
 mod lost_sampling_failure;
 
+// What an operator's drop publishes before it goes out, and the totals it
+// carries, on the harness of the lost failure (issue 1169).
+mod dropped_kept;
+
 /// Issue #9 precedence, checked at the boundary the runner uses to
 /// fill `AgentConfig.max_iterations`: per-agent override (if the
 /// definition sets one) wins; otherwise the daemon config default

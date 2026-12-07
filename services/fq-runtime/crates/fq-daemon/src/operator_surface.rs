@@ -181,6 +181,13 @@ pub fn operator_registry(
          sequence to a gated read for read-your-writes. Succeeds whenever the \
          invocation exists, one that has ended included: the request is \
          recorded beside its ending, and the record keeps the first request. \
+         For a run whose rows this daemon holds in flight and is not \
+         driving, it first publishes the events those rows keep for a \
+         resume, each the very event under its own id, so a model call's \
+         cost reaches the stream once, and the drop event carries the \
+         run's totals as the rows record them; it leaves them out, never \
+         zero, when this daemon cannot know them. Refused, with nothing \
+         published, when such an event cannot be published first. \
          What this drop found is read from the drop event's own time against \
          the ending on the owner row read at the receipt: ended by the drop \
          with this request on record, dropped; with an earlier request, \

@@ -146,6 +146,7 @@ fn dropped(
                     reason: Some(reason.into()),
                     requested_by: Some("on-call".into()),
                     archive: Some(archive),
+                    totals: None,
                 },
             ),
         ),

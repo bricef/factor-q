@@ -163,6 +163,7 @@ async fn a_refused_write_is_acknowledged_and_logged_once_at_error() {
             reason: None,
             requested_by: None,
             archive: Some(DropArchive::WillNotCome),
+            totals: None,
         }),
     ))
     .await

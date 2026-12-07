@@ -2,6 +2,8 @@
 //! under: moved from `operator_surface.rs`, which the size cap holds at
 //! 800 production lines.
 
+use fq_runtime::events::RecordedTotals;
+
 /// The typed input of `invocation.drop` on the wire.
 #[derive(serde::Serialize, serde::Deserialize, schemars::JsonSchema)]
 pub(super) struct DropCommandInput {
@@ -16,13 +18,19 @@ pub(super) struct DropCommandInput {
     pub(super) live: bool,
 }
 
-/// What the live drop asks of the runner: which agent it is driving a
-/// run for, and to arm a halt on that run. The runner is the one
+/// What the drop asks of the runner: which agent it is driving a run for,
+/// and to arm a halt on that run; then, before the drop goes out, to
+/// publish what the rows of a run it is not driving keep for a resume, and
+/// say the run's totals (issue 1169). The runner is the one
 /// implementation; a test gives another, to stand in for the instant
-/// between the two answers.
+/// between the first two answers.
 pub(super) trait DriveHalts {
     fn active_agent(&self, invocation_id: &uuid::Uuid) -> Option<fq_runtime::AgentId>;
     fn arm_halt(&self, invocation_id: uuid::Uuid) -> Option<fq_runtime::worker::ArmedHalt>;
+    fn before_drop(
+        &self,
+        invocation_id: uuid::Uuid,
+    ) -> impl Future<Output = Result<Option<RecordedTotals>, fq_runtime::ExecutorError>> + Send;
 }
 
 impl DriveHalts for fq_runtime::ReducerRunner<fq_runtime::Harness> {
@@ -32,6 +40,13 @@ impl DriveHalts for fq_runtime::ReducerRunner<fq_runtime::Harness> {
 
     fn arm_halt(&self, invocation_id: uuid::Uuid) -> Option<fq_runtime::worker::ArmedHalt> {
         fq_runtime::ReducerRunner::arm_halt(self, invocation_id)
+    }
+
+    async fn before_drop(
+        &self,
+        invocation_id: uuid::Uuid,
+    ) -> Result<Option<RecordedTotals>, fq_runtime::ExecutorError> {
+        fq_runtime::ReducerRunner::before_drop(self, invocation_id).await
     }
 }
 
@@ -143,6 +158,13 @@ mod tests {
 
         fn arm_halt(&self, _: uuid::Uuid) -> Option<fq_runtime::worker::ArmedHalt> {
             None
+        }
+
+        async fn before_drop(
+            &self,
+            _: uuid::Uuid,
+        ) -> Result<Option<RecordedTotals>, fq_runtime::ExecutorError> {
+            Ok(None)
         }
     }
 

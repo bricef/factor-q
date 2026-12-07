@@ -40,7 +40,20 @@ struct FaultyBus {
     bus: fq_runtime::EventBus,
     made: AtomicUsize,
     fail_at: AtomicUsize,
+    /// The publish whose event reaches the broker, and whose publisher is
+    /// told it failed: the acknowledgement was lost.
+    lose_ack_at: AtomicUsize,
     refused: Mutex<Vec<Event>>,
+}
+
+/// Where a publish's fault falls.
+#[derive(Clone, Copy)]
+enum Fault {
+    /// Before the broker: the event is lost.
+    Lost,
+    /// After it: the event is on the stream, and the publisher is told the
+    /// publish failed.
+    Landed,
 }
 
 impl FaultyBus {
@@ -49,20 +62,32 @@ impl FaultyBus {
             bus,
             made: AtomicUsize::new(0),
             fail_at: AtomicUsize::new(usize::MAX),
+            lose_ack_at: AtomicUsize::new(usize::MAX),
             refused: Mutex::new(Vec::new()),
         }
     }
 
-    /// The publish numbered `index`, from zero over the bus's life, fails.
-    fn fail_at(&self, index: usize) {
-        self.fail_at.store(index, SeqCst);
+    /// The publish numbered `index`, from zero over the bus's life, fails
+    /// as `fault` says.
+    fn fail_at(&self, index: usize, fault: Fault) {
+        match fault {
+            Fault::Lost => self.fail_at.store(index, SeqCst),
+            Fault::Landed => self.lose_ack_at.store(index, SeqCst),
+        }
     }
 
     /// The fault is over.
     fn clear(&self) {
         self.fail_at.store(usize::MAX, SeqCst);
+        self.lose_ack_at.store(usize::MAX, SeqCst);
     }
 
+    /// The publishes made so far, failed ones included.
+    fn made(&self) -> usize {
+        self.made.load(SeqCst)
+    }
+
+    /// The events whose publish failed.
     fn refused(&self) -> Vec<Event> {
         self.refused.lock().unwrap().clone()
     }
@@ -71,13 +96,21 @@ impl FaultyBus {
 #[async_trait::async_trait]
 impl EventSink for FaultyBus {
     async fn publish(&self, event: &Event) -> Result<u64, BusError> {
-        if self.made.fetch_add(1, SeqCst) == self.fail_at.load(SeqCst) {
+        let index = self.made.fetch_add(1, SeqCst);
+        if index == self.fail_at.load(SeqCst) {
             self.refused.lock().unwrap().push(event.clone());
             return Err(BusError::Publish(
                 "test: the broker is unreachable".to_string(),
             ));
         }
-        self.bus.publish(event).await
+        let seq = self.bus.publish(event).await?;
+        if index == self.lose_ack_at.load(SeqCst) {
+            self.refused.lock().unwrap().push(event.clone());
+            return Err(BusError::Publish(
+                "test: the event landed and its acknowledgement was lost".to_string(),
+            ));
+        }
+        Ok(seq)
     }
 
     fn check_size(&self, event: &Event, body_len: usize) -> Result<(), BusError> {
@@ -207,9 +240,21 @@ impl Daemon {
     /// fault ends the run's drive and leaves it in flight; then the fault
     /// is over. Returns the run's id and the event its row keeps.
     async fn a_run_stopped_at_its_cost(&self, answer: ChatResponse, kind: &str) -> (String, Event) {
+        self.a_run_faulted_at_its_cost(answer, kind, Fault::Lost)
+            .await
+    }
+
+    /// [`Self::a_run_stopped_at_its_cost`], with the fault falling as
+    /// `fault` says: a `Landed` event is on the stream once already.
+    async fn a_run_faulted_at_its_cost(
+        &self,
+        answer: ChatResponse,
+        kind: &str,
+        fault: Fault,
+    ) -> (String, Event) {
         let llm = FixtureClient::new();
         llm.push_response(answer);
-        self.sink.fail_at(THE_CALLS_COST_EVENT);
+        self.sink.fail_at(THE_CALLS_COST_EVENT, fault);
         let outcome = self
             .runner
             .run(
@@ -243,12 +288,17 @@ impl Daemon {
             panic!("the fault left the run in flight: {in_flight:?}");
         };
         let stream = self.stream_with_seqs().await;
-        assert!(
-            !stream
-                .iter()
-                .any(|(_, event)| event.envelope.event_id == lost.envelope.event_id),
-            "until something publishes it, the call's cost is on no event"
-        );
+        let copies = stream
+            .iter()
+            .filter(|(_, event)| event.envelope.event_id == lost.envelope.event_id)
+            .count();
+        match fault {
+            Fault::Lost => assert_eq!(
+                copies, 0,
+                "until something publishes it, the call's cost is on no event"
+            ),
+            Fault::Landed => assert_eq!(copies, 1, "the event landed"),
+        }
         // The daemon's projection consumer has folded what went out, as it
         // has by the time an operator looks the run up to drop it.
         for (seq, event) in &stream {
@@ -562,4 +612,79 @@ async fn a_drop_of_a_run_with_no_rows_here_says_nothing_of_its_totals() {
         !payload.contains_key("totals"),
         "a drop that cannot know the run's totals leaves them out: {drop}"
     );
+}
+
+/// The call's `llm.response` reached the broker, and the run's drive ended
+/// on its lost acknowledgement, so the row still keeps it. The drop cannot
+/// tell this from a lost publish, and publishes it again: the very event,
+/// under its `event_id`, which the broker drops as a duplicate inside its
+/// window. The stream holds it once, and the projection counts the call
+/// once.
+#[tokio::test]
+async fn a_kept_response_that_had_landed_is_on_the_stream_once_after_the_drop() {
+    let daemon = Daemon::start().await;
+    let (invocation_id, kept) = daemon
+        .a_run_faulted_at_its_cost(the_outcome(), "llm_response", Fault::Landed)
+        .await;
+    let billed = cost_in_the_rows(&daemon, &invocation_id).await;
+    let made = daemon.sink.made();
+
+    daemon
+        .drop_it(&invocation_id)
+        .await
+        .unwrap_or_else(|refused| panic!("the drop is refused: {refused:?}"));
+
+    assert_eq!(
+        daemon.sink.made(),
+        made + 1,
+        "the drop publishes the kept event again"
+    );
+    assert_kept_and_counted_once(&daemon, &invocation_id, &kept, billed, 1).await;
+}
+
+/// The drop's publish of the kept event fails. The drop is refused with
+/// nothing of it published, so the run is not ended with its call's cost
+/// on no event; the row keeps its copy. The operator's next drop publishes
+/// it, and goes out.
+#[tokio::test]
+async fn a_drop_whose_kept_event_cannot_go_out_is_refused_and_the_next_goes_out() {
+    let daemon = Daemon::start().await;
+    let (invocation_id, kept) = daemon
+        .a_run_stopped_at_its_cost(the_outcome(), "llm_response")
+        .await;
+    let billed = cost_in_the_rows(&daemon, &invocation_id).await;
+    daemon.sink.fail_at(daemon.sink.made(), Fault::Lost);
+
+    let refused = daemon.drop_it(&invocation_id).await;
+    daemon.sink.clear();
+
+    assert!(
+        matches!(&refused, Err(WireError::InvalidInput { message, .. })
+            if message.contains("was not dropped")),
+        "the drop is refused: {refused:?}"
+    );
+    assert!(
+        !daemon
+            .on_the_stream()
+            .await
+            .iter()
+            .any(|event| matches!(event.payload, EventPayload::InvocationOperatorRecovered(_))),
+        "nothing of the drop is published"
+    );
+    assert_eq!(
+        daemon
+            .worker_store
+            .unpublished_llm_responses(&invocation_id)
+            .await
+            .unwrap()
+            .len(),
+        1,
+        "the row keeps its copy"
+    );
+
+    daemon
+        .drop_it(&invocation_id)
+        .await
+        .unwrap_or_else(|refused| panic!("the next drop is refused: {refused:?}"));
+    assert_kept_and_counted_once(&daemon, &invocation_id, &kept, billed, 1).await;
 }

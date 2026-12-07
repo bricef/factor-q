@@ -167,6 +167,7 @@ async fn agent_id_for_invocation_ignores_operator_only_tombstone() {
                 reason: None,
                 requested_by: None,
                 archive: None,
+                totals: None,
             },
         ),
     );
@@ -3199,4 +3200,60 @@ async fn no_cost_report_counts_a_held_ending() {
     let buckets = store.cost_by_time_bucket(false, None).await.unwrap();
     let bucketed: f64 = buckets.iter().map(|b| b.total_cost).sum();
     assert!((bucketed - 0.10).abs() < 1e-12, "{buckets:?}");
+}
+
+/// A drop's totals, when it carries them, are a run-level copy as a held
+/// ending's are (issue 1169): its row carries no cost, and every cost
+/// query reads the call alone.
+#[tokio::test]
+async fn no_cost_report_counts_a_drops_totals() {
+    let (store, _dir) = open_store().await;
+    let inv = Uuid::now_v7();
+    store
+        .insert_event(&sample_llm_response_with_cost("alpha", inv, 0.10), None)
+        .await
+        .unwrap();
+    let drop = Event::new(
+        aid("alpha"),
+        inv,
+        EventPayload::InvocationOperatorRecovered(
+            crate::events::InvocationOperatorRecoveredPayload {
+                action: "drop".to_string(),
+                final_phase: "failed".to_string(),
+                reason: None,
+                requested_by: None,
+                archive: Some(crate::events::DropArchive::Pending),
+                totals: Some(crate::events::RecordedTotals {
+                    total_llm_calls: 1,
+                    total_tool_calls: 0,
+                    total_cost: 0.10,
+                }),
+            },
+        ),
+    );
+    store.insert_event(&drop, None).await.unwrap();
+
+    let rows = store
+        .query_events(
+            &EventFilter {
+                event_type: Some("invocation_operator_recovered"),
+                ..EventFilter::default()
+            },
+            10,
+        )
+        .await
+        .unwrap();
+    assert_eq!(rows.len(), 1, "the drop is projected");
+    assert_eq!((rows[0].total_cost, rows[0].duration_ms), (None, None));
+    let summary = store.cost_summary(None, None).await.unwrap();
+    assert_eq!(summary.len(), 1);
+    assert!((summary[0].total_cost - 0.10).abs() < 1e-12, "{summary:?}");
+    assert_eq!(summary[0].event_count, 1);
+    let one = store
+        .cost_of_invocation(&inv.to_string())
+        .await
+        .unwrap()
+        .expect("the call is on record");
+    assert!((one.total_cost - 0.10).abs() < 1e-12);
+    assert_eq!(one.event_count, 1);
 }

@@ -321,7 +321,11 @@ $ fq invocation drop inv_abc12 --reason "stuck on flaky network"
 ```
 
 `fq invocation drop` publishes
-`invocation.operator_recovered` (see event-schema.md). The
+`invocation.operator_recovered` (see event-schema.md), after any
+event the run's worker rows keep for a resume, when the dropping
+daemon holds those rows in flight and is not driving the run, and
+with the run's totals as those rows record them
+([#1169](https://github.com/bricef/factor-q/issues/1169)). The
 coordination consumer's handler records the termination request
 beside the run's outcome
 ([#1070](https://github.com/bricef/factor-q/issues/1070)): a run that had not ended

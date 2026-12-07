@@ -177,6 +177,9 @@ pub(super) fn extract_fields(event: &Event) -> Fields {
         // envelope columns record that the signal happened and the
         // payload is read from the log.
         | EventPayload::OperatorSignal(_)
+        // A drop's `totals`, when it carries them, are a recomputed
+        // run-level copy, as a held ending's are: no cost column, so they
+        // cannot be summed beside the calls' (issue 1169).
         | EventPayload::InvocationOperatorRecovered(_)
         | EventPayload::InvocationOperatorResumed(_)
         // A type this binary cannot read: the envelope columns still

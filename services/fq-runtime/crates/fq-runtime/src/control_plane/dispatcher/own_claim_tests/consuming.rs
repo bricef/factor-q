@@ -449,6 +449,7 @@ async fn a_run_halted_in_setup_has_its_drop_recorded_whichever_lands_first() {
         reason: None,
         requested_by: None,
         archive: None,
+        totals: None,
     };
     let event = Event::new(
         crate::agent::AgentId::new(&arena.agent).unwrap(),

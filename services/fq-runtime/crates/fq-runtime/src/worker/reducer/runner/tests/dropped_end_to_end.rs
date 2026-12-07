@@ -481,6 +481,7 @@ async fn drop_now(
             reason: Some(WHY.to_string()),
             requested_by: Some(WHO.to_string()),
             archive: Some(DropArchive::Pending),
+            totals: None,
         },
         Some(agent),
     )
@@ -499,6 +500,7 @@ fn a_drop_built_now(agent: &AgentId, id: Uuid) -> Event {
             reason: Some(WHY.to_string()),
             requested_by: Some(WHO.to_string()),
             archive: Some(DropArchive::Pending),
+            totals: None,
         }),
     )
 }

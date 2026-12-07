@@ -101,6 +101,7 @@ impl Fixture {
             reason: Some("abandoned by the operator".to_string()),
             requested_by: None,
             archive: None,
+            totals: None,
         };
         let event = self.event(EventPayload::InvocationOperatorRecovered(payload.clone()));
         self.consumer

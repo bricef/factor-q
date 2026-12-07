@@ -125,6 +125,7 @@ fn a_drop() -> EventPayload {
         reason: Some("dropped just before the daemon died".to_string()),
         requested_by: None,
         archive: None,
+        totals: None,
     })
 }
 

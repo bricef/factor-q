@@ -155,6 +155,7 @@ fn dropped() -> EventPayload {
         reason: None,
         requested_by: Some("on-call".to_string()),
         archive: None,
+        totals: None,
     })
 }
 

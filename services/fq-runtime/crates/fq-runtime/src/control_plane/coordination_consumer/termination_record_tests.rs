@@ -102,6 +102,7 @@ impl Fixture {
                 reason: Some(reason.to_string()),
                 requested_by: Some(requested_by.to_string()),
                 archive,
+                totals: None,
             }),
             at_ms,
         )
