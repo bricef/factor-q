@@ -30,6 +30,7 @@ factor-q is not a chatbot or an interactive coding assistant. It is a continuous
 - [Event schema](docs/design/committed/event-schema.md) — the event model everything is built around
 - [Agent orchestration tools](docs/design/aspirational/agent-orchestration-tools.md) — wishlist for primitives to coordinate multi-agent work (graph substrate, handles, sinks, fragment library)
 - [Worker-side ergonomics](docs/design/aspirational/worker-side-ergonomics.md) — primitives for what an agent has, knows, and controls while executing (introspection, checkpoints, structured errors)
+- [Edge token lifecycle](docs/design/aspirational/edge-token-lifecycle.md) — the mechanism behind draft [ADR-0039](docs/adrs/draft/0039-edge-tokens-expire-refresh-and-revoke.md): how edge tokens expire, refresh, pair a client on the daemon's host, are revoked and survive a restore (not built)
 - [Storage and scaling](docs/design/committed/storage-and-scaling.md) — sizing analysis for NATS and SQLite
 - [Storage garbage collection](docs/design/committed/storage-garbage-collection.md) — the lock-free online-reclaim protocol for the CAS (M1c)
 - [Reference workloads](docs/design/committed/reference-workloads.md) — concrete agent workloads (Canopy, TradingAgents) we use as design touchstones
