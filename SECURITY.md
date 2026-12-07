@@ -12,7 +12,7 @@ the operational one-line caveats.
 
 ## Posture today
 
-*As of 2026-11-17.* This section describes what the code enforces now. If
+*As of 2026-12-07.* This section describes what the code enforces now. If
 it contradicts the code, one of them is wrong — fix whichever it is.
 
 - **Sandbox:** built-in tools are denied by default, and filesystem and
@@ -118,6 +118,7 @@ refreshed whenever a row changes.
 | R7 | The `includeContext` path of server-initiated MCP execution bypasses the inbound redaction chain | Route `includeContext` injection through the redact chain (ADR-0018 §4) | [#345](https://github.com/bricef/factor-q/issues/345) |
 | R8 | The bundled SQLite (`libsqlite3-sys` 0.30, via `sqlx` 0.9) can return stale process memory when it opens a crafted database and `-wal` pair (RUSTSEC-2026-0459). factor-q opens only its own state files, so reaching this needs write access to its state directory. Accepted on 2026-11-10; see the [decision log](docs/decision-log.md) | Upgrade `sqlx` once a release allows `libsqlite3-sys` 0.39, then drop the `deny.toml` ignore | [#941](https://github.com/bricef/factor-q/issues/941) |
 | R9 | `chrono`, which every timestamp in the runtime is built on, and `humantime`, reached only through `tarpc`, are unmaintained (RUSTSEC-2026-0543, RUSTSEC-2026-0542). No vulnerability is known in either; one found from now on would have no upstream fix. Accepted on 2026-11-17; see the [decision log](docs/decision-log.md) | Move the runtime's timestamps to a maintained time library and stop linking `humantime`, then drop both `deny.toml` ignores | [#1050](https://github.com/bricef/factor-q/issues/1050), [#1051](https://github.com/bricef/factor-q/issues/1051) |
+| R11 | `curve25519-dalek` 4.1.3, the Ed25519 arithmetic under the edge's and the store's tokens, has a bug in its AVX-512 backend that can make a valid signature under an attacker-chosen key verify as invalid (RUSTSEC-2026-0620). That backend compiles only on a nightly compiler, and factor-q builds on the pinned stable toolchain, so no build it makes contains the affected code; a build made with nightly and run on an AVX-512 CPU would. Accepted on 2026-12-07; see the [decision log](docs/decision-log.md) | Upgrade to `curve25519-dalek` 5.1 once a stable `biscuit-auth` and an `async-nats` release allow `ed25519-dalek` 3, then drop the `deny.toml` ignore | [#1192](https://github.com/bricef/factor-q/issues/1192) |
 
 ## Fleet residual risk
 
