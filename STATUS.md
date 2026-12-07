@@ -1,10 +1,12 @@
 # Status
 
 What runs today, where the project is, and what comes next. Updated at
-milestone boundaries — **last: 2026-11-26** (the first tagged release,
-`v0.0.1`, was published; before that, 2026-11-25, production-readiness
-Phase 2 had finished on 2026-11-21 and the review of open issues that
-follows it chose the bugs that blocked the release;
+milestone boundaries — **last: 2026-12-07** (the next milestone was
+decided: `v0.1.0`, "safe to run, safe to upgrade"; before that,
+2026-11-26, the first tagged release, `v0.0.1`, was published;
+2026-11-25, production-readiness Phase 2 had finished on 2026-11-21 and
+the review of open issues that follows it chose the bugs that blocked the
+release;
 2026-09-12, the dogfood instance moved onto the compose stack;
 2026-09-10, the production-readiness Phase 0 plan closed with Phases 0
 and 1 on `main`; 2026-08-26, ADR-0006 + ADR-0031: the edge migration gate
@@ -28,7 +30,12 @@ Concretely, and deliberately:
   interoperate, and a skew failure is a deploy ordering problem, not a bug.
 - **Rollback to an earlier build is not supported.** Deploy tooling may
   assume it only ever moves forward. A rollback that fails is a known
-  limitation, not a defect to file.
+  limitation, not a defect to file. The one exception is an instance that
+  deploys itself: its deploy rolls back by itself when a new build does
+  not start, and `v0.1.0` is to make that safe when the new build has
+  already upgraded a store, so that neither the upgrade nor the rollback
+  can wedge the instance ([#752](https://github.com/bricef/factor-q/issues/752),
+  [#1150](https://github.com/bricef/factor-q/issues/1150)).
 - **Manual intervention on upgrade is acceptable.** Renaming a config,
   re-pairing a client, clearing state, or hand-fixing a host is a fine
   answer. Prefer a clear failure that names the manual step over
@@ -171,7 +178,7 @@ what each milestone means and how to tell it is reached.
 - **Phase 2, "the record is trustworthy", is done.** Its last issue
   closed on 2026-11-21, and all 46 issues in its
   [milestone](https://github.com/bricef/factor-q/milestone/9) are closed;
-  the milestone itself is still open on GitHub. What the phase changed,
+  the milestone was closed on 2026-12-07. What the phase changed,
   and what it leaves open, is in the
   [section below](#production-readiness-phase-2-what-it-changed).
 - **The review that follows Phase 2 is done.** On 2026-11-25, 76 open
@@ -204,13 +211,49 @@ what each milestone means and how to tell it is reached.
   against the installed binaries. Its release notes list the known gaps,
   the first of them that edge tokens never expire
   ([#404](https://github.com/bricef/factor-q/issues/404)).
-- **What comes after the release is not decided.** A
-  [Phase 3 milestone](https://github.com/bricef/factor-q/milestone/10)
-  exists, with some issues placed in it, but the maintainer has said he
-  will reassess once Phase 2 is done, so Phase 3 is neither started nor
-  scheduled. The work the review parked until Phase 2 was done (the
-  storage M3–M5 track, Memory and Skills, and the multi-node vertical) is
-  not scheduled either.
+- **The next milestone is `v0.1.0`, "safe to run, safe to upgrade"**,
+  decided on 2026-12-07
+  ([milestone](https://github.com/bricef/factor-q/milestone/12)). It is
+  the rest of the review's Phase 4, release engineering, with the deploy
+  and upgrade issues and the open cost gaps folded in:
+  - edge tokens expire and can be revoked
+    ([#404](https://github.com/bricef/factor-q/issues/404));
+  - an upgrade that changes a store schema is safe on an instance that
+    deploys itself, a rollback cannot wedge it, and the store records what
+    each schema step changed
+    ([#752](https://github.com/bricef/factor-q/issues/752),
+    [#1150](https://github.com/bricef/factor-q/issues/1150),
+    [#1151](https://github.com/bricef/factor-q/issues/1151));
+  - a tagged release publishes container images, and the dogfood instance
+    can deploy a release tag
+    ([#1183](https://github.com/bricef/factor-q/issues/1183));
+  - workflow actions are pinned by commit, and a release carries
+    provenance ([#1184](https://github.com/bricef/factor-q/issues/1184));
+  - the release bundle holds the dashboard and the adapters
+    ([#1185](https://github.com/bricef/factor-q/issues/1185));
+  - no open issue loses or misreports a spend figure
+    ([#1017](https://github.com/bricef/factor-q/issues/1017),
+    [#1167](https://github.com/bricef/factor-q/issues/1167),
+    [#1169](https://github.com/bricef/factor-q/issues/1169),
+    [#1176](https://github.com/bricef/factor-q/issues/1176)).
+
+  Two of these wait on the maintainer first: the default token lifetimes
+  and where revocations are kept
+  ([#404](https://github.com/bricef/factor-q/issues/404)), and which way a
+  rollback across a schema change is made safe
+  ([#752](https://github.com/bricef/factor-q/issues/752)). The milestone
+  is reached when `v0.1.0` is tagged, installed from binaries on a host
+  that never had the source, with the smoke suite passing there, and
+  published.
+- **After `v0.1.0`.** The proving run, the review's Phase 5, runs on it:
+  thirty days of the dogfood instance on the tagged release with no
+  intervention caused by a runtime defect. The graph executor's two-node
+  vertical ([#414](https://github.com/bricef/factor-q/issues/414)) is
+  expected after `v0.1.0`. Phase 3, bounded growth, is not scheduled: its
+  [milestone](https://github.com/bricef/factor-q/milestone/10) exists, and
+  growth is to be measured during the proving run instead. The rest of the
+  work the review parked until Phase 2 was done (the storage M3–M5 track,
+  and Memory and Skills) is not scheduled either.
 
 The older product plan,
 [Phase 2: MCP, memory, and skills](docs/plans/active/2026-04-11-phase-2-mcp-and-memory.md),
@@ -1192,11 +1235,19 @@ proxy, then the code-execution tiers (WASM mounting the VFS, FUSE for
 host binaries), and draft ADR-0037 leaves the order to the isolation
 design session) · observability beyond JSON logs (metrics,
 alerting, cross-process tracing) · production-grade
-NATS credentials and rotation · tagged binary releases (the
-rolling `main-latest` channel — the tarball and the container images —
-is built, see [ops/dogfood](ops/dogfood/README.md), but no `v*` release
-has shipped), and the CLA or DCO that ADR-0022 requires before the first
-outside contribution · the event log's archive service (ADR-0026; the
+NATS credentials and rotation · the rest of the review's Phase 4,
+scheduled for `v0.1.0`: a tagged release publishes binary bundles of
+`fq`, `fqd` and `fq-cas` only, with no dashboard or adapters
+([#1185](https://github.com/bricef/factor-q/issues/1185)) and no
+container image, so the dogfood instance can deploy only `main`'s images
+([#1183](https://github.com/bricef/factor-q/issues/1183); see
+[ops/dogfood](ops/dogfood/README.md)); the workflows pin their actions by
+tag, not by commit, and a release carries no provenance
+([#1184](https://github.com/bricef/factor-q/issues/1184)); edge tokens
+never expire and cannot be revoked
+([#404](https://github.com/bricef/factor-q/issues/404)) · the CLA or DCO
+that ADR-0022 requires before the first outside contribution · the event
+log's archive service (ADR-0026; the
 [event schema](docs/design/committed/event-schema.md#retention-and-the-trails-lifetime)
 says what holds instead), and so the deploy event ADR-0027 meant to
 record there · a per-origin cost breakdown: the origin of a call (agent
