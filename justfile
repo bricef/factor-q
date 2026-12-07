@@ -964,18 +964,10 @@ build-cron target:
 package-main target:
     bash scripts/package.sh {{target}} .:fq .:fqd .:fq-dashboard .:fq-cas adapters/github-watcher:github-watcher adapters/fq-cron:fq-cron
 
-# Recreates both the release and its tag so tag, assets, and notes always
-# point at the same commit. The channel keeps no history by design — the
-# image registry keeps every commit tag, and that is the rollback history
-# (ADR-0035; before it, hosts kept releases/<sha>/ dirs, #102).
+# The steps and why they run in that order are in scripts/publish-main.sh.
 # Publish/refresh the rolling `main-latest` pre-release from dist/.
 publish-main sha:
-    -gh release delete main-latest --yes
-    -git push origin :refs/tags/main-latest
-    gh release create main-latest --prerelease --target {{sha}} \
-        --title "main @ {{sha}}" \
-        --notes "Rolling deploy artifacts from main @ {{sha}} — not a versioned release. Fetched by ops/dogfood/deploy.sh; use the tagged releases for versioned installs." \
-        ./dist/*
+    bash scripts/publish-main.sh {{sha}}
 
 # === Full workflows ===
 
