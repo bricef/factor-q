@@ -10,7 +10,8 @@ permissions:
 
 # Like ci.yml, every job drives its work through a `just` target so the
 # release path stays isomorphic with local dev. Only toolchain/runner
-# setup and artifact transfer use actions directly.
+# setup, artifact transfer and the provenance attestation use actions
+# directly.
 jobs:
   check-version:
     name: Tag matches Cargo version
@@ -58,9 +59,36 @@ jobs:
           name: dist-${{ matrix.target }}
           path: dist/
 
+  # Build provenance (#1184): one signed SLSA statement naming every
+  # bundle's digest and saying this workflow built it from the tagged
+  # commit. Anyone can check a download against it with
+  # `gh attestation verify` (README.md, Install). It is a job of its own so
+  # the OIDC token that signs it is never within reach of the build, which
+  # runs every dependency's build script and third-party actions.
+  attest:
+    name: Attest build provenance
+    needs: build
+    runs-on: ubuntu-latest
+    # Replaces the workflow-level grant for this job. id-token mints the
+    # OIDC token Sigstore signs with; attestations stores the attestation
+    # on this repository. Nothing else: the job checks nothing out, and
+    # downloading this run's artifacts needs no token scope.
+    permissions:
+      id-token: write
+      attestations: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          path: dist
+          merge-multiple: true
+      - uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-path: dist/*.tar.gz
+
+  # Waits for the attestation too, so no draft exists without one.
   publish:
     name: Publish draft release
-    needs: build
+    needs: [build, attest]
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1

@@ -103,6 +103,22 @@ verifies its checksum, and installs `fq`, `fqd` and `fq-cas` into `~/.local/bin`
 curl -fsSL https://raw.githubusercontent.com/bricef/factor-q/main/install.sh | sh
 ```
 
+A checksum says a download is intact, not where it came from. Every release after
+`v0.0.1` also carries a build-provenance attestation, signed through Sigstore: a
+statement that this repository's `release.yml` built each bundle from the release's
+tagged commit. To check a bundle you downloaded, with the
+[GitHub CLI](https://cli.github.com/):
+
+```sh
+gh attestation verify factor-q-<version>-<target>.tar.gz \
+  --repo bricef/factor-q \
+  --signer-workflow bricef/factor-q/.github/workflows/release.yml \
+  --source-ref refs/tags/v<version>
+```
+
+It fails unless an attestation for that file's digest was signed by that workflow,
+run for that tag.
+
 The binaries need a NATS server with JetStream, and `fq init` writes a project with a
 `docker-compose.yml` that runs one locally. factor-q is pre-alpha: see
 [STATUS.md](STATUS.md#maturity-pre-alpha) before depending on it.
