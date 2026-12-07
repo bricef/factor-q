@@ -13,7 +13,10 @@ deferred ("secret bootstrap and rotation UX") and
 lifetimes, the client refresh, the settings, where revocations live and
 what a restore must say were decided by the maintainer on
 [#404](https://github.com/bricef/factor-q/issues/404) on 2026-12-07.
-This record is the design that carries those decisions out.
+This record is the design that carries those decisions out. Four
+choices in it were not part of those decisions; each is marked
+*Proposed* where it appears, for the maintainer to confirm or reverse
+at acceptance.
 
 ## Context
 
@@ -32,7 +35,7 @@ signature and allows. The
 - The daemon never learns which attenuated tokens exist.
   `fq token attenuate` makes them offline, by design.
 
-On 2026-12-07 the maintainer decided, for the `v0.1.0` milestone:
+On 2026-12-07 the maintainer decided:
 
 - The admin token lives 30 days. The daemon mints a fresh one on the
   host before it expires, writes it to the same file, and never prints
@@ -54,24 +57,35 @@ What the design works with:
   for the lifetimes in `fq.toml` before the split gave each binary its
   own file.
 - Two clients of the edge. `fq` keeps one pairing per daemon in
-  `connections.toml` and connects once per command; the pairing inside
-  the daemon's own container is what its health check, the unattended
-  backup and the unattended deploy use. `fq-dashboard` takes its token
-  from its environment and dials the daemon afresh for every page.
+  `connections.toml` and connects once per command. `fq-dashboard` takes
+  its token from its environment, refuses to start without one, and
+  dials the daemon afresh for every page.
+- On the dogfood stack, the daemon's container carries its own `fq`,
+  which shares the daemon's volume. The container's health check, the
+  unattended backup and the unattended deploy ask the daemon through
+  that client, and a deploy reports success without waiting for the
+  daemon's health. A client that loses its token there stops backups and
+  deploys, and nothing says why.
 - The edge authenticates beneath the RPC contract (ADR-0031): TLS, then
   the client's token, then one status byte. A command answers with a
-  receipt, never with state (ADR-0006, D3). A handler is told the
-  caller's principal, never given the token.
+  receipt, never with state (ADR-0006, D3), and declares the authority
+  it needs. A handler is told the caller's principal, never given the
+  token.
 - `fq-edge` links no SQL. The control-plane store belongs to `fqd`.
 - The dogfood instance deploys `main` every hour, so a schema step runs
   unattended on its live store within the hour after it merges
-  ([#1150](https://github.com/bricef/factor-q/issues/1150)).
+  ([#1150](https://github.com/bricef/factor-q/issues/1150)), and a
+  rollback cannot cross one
+  ([#752](https://github.com/bricef/factor-q/issues/752)).
 - The project is pre-alpha: no back-compatibility shims and no
   transition scaffolding.
 - [#362](https://github.com/bricef/factor-q/issues/362) moved the edge
   identity (certificate, root key, `admin.token`) from the cache
   directory to the state directory. The stores stayed under the cache
   directory, the control-plane store among them.
+- [#545](https://github.com/bricef/factor-q/issues/545) put the admin
+  token in a 0600 file instead of on stdout, and left a rule in place: a
+  daemon that loaded its identity never mints a second admin token.
 
 ## Decision
 
@@ -107,6 +121,9 @@ attenuation block (appended offline by `fq token attenuate`):
   check if time($t), $t < 2026-12-08T10:05:00Z;
 ```
 
+With expiry off (§3), blocks carry no times and no time check, and
+everything else is the same.
+
 The daemon reads every block as data. A token with a block in any other
 form is not recognised: an unknown fact or rule, a check that does not
 match its block's facts, a third-party block. This form is what lets the
@@ -114,10 +131,14 @@ daemon read an attenuation it has never seen, hold it to the ceiling,
 list it, and rebuild it on refresh. A label is validated before it
 reaches datalog, as grant segments are today.
 
-Ids are stable. A refresh keeps every block's id (§5). A token's ids are
-the ids of all its blocks, so a token attenuated from another carries
-the other's id as well. That is what makes revoking a token revoke
-everything attenuated from it (§6).
+Ids are stable, and they are distinct. A refresh keeps every block's id
+(§5). Each block's id is drawn fresh when the block is made, so no two
+blocks of a token share one. A token's ids are the ids of all its
+blocks, so a token attenuated from another carries the other's id as
+well; that is what makes revoking a token revoke everything attenuated
+from it (§7). A block that reused its parent's id would make revoking
+the narrower token revoke the broader one, so a token whose ids repeat
+is not recognised (§2).
 
 ### 2. What the daemon checks
 
@@ -126,14 +147,16 @@ if any of these holds:
 
 1. Its signature chain does not verify under the root key: *not
    recognised*.
-2. A block is not in the form of §1. While expiry is on, that includes a
-   block without its times: *not recognised*.
+2. A block is not in the form of §1, two of its blocks share an id, or
+   one of its ids is in the register (§7) under a different parent.
+   While expiry is on, a block without its times is not in the form
+   either: *not recognised*.
 3. Its expiry, the earliest of its blocks' expiries, has passed by the
    daemon's clock: *expired*.
-4. An attenuation block's `expires` minus its `issued_at` is longer than
-   the ceiling, `scoped_max_lifetime`, or its `issued_at` is more than
-   `clock_skew` ahead of the daemon's clock: *refused*, naming the
-   limit.
+4. While expiry is on, an attenuation block's `expires` minus its
+   `issued_at` is longer than the ceiling, `scoped_max_lifetime`, or its
+   `issued_at` is more than `clock_skew` ahead of the daemon's clock:
+   *refused*, naming the limit.
 5. One of its ids is on the revocation list: *revoked*.
 
 On every request after that, the daemon checks again. The request's
@@ -163,7 +186,7 @@ In `fqd.toml`, a new table, `[edge.tokens]`:
 |---|---|---|
 | `expiry` | `true` | `false` turns expiry off altogether (below). |
 | `admin_lifetime` | `"30d"` | How long an admin token lives: the one in the host file, and every refresh of an admin token. |
-| `admin_renew_before` | `"7d"` | The daemon writes a fresh admin token to the host file when the one there has this long or less to live. |
+| `admin_renew_before` | `"7d"` | The daemon renews the host file's admin token when it has this long or less to live. |
 | `scoped_max_lifetime` | `"7d"` | The ceiling: the longest an attenuation block may live, its `expires` minus its `issued_at`. |
 | `refresh_window` | `"7d"` | A client is handed a fresh token when its own has this long or less to live, or half its lifetime if that is shorter. |
 | `clock_skew` | `"5m"` | How far ahead of the daemon's clock an attenuation's issue time may be. |
@@ -174,10 +197,11 @@ In `fq.toml`, a new table, `[token]`:
 |---|---|---|
 | `scoped_lifetime` | `"24h"` | The lifetime `fq token attenuate` gives a block when `--lifetime` is not passed. |
 
-The daemon refuses to start, naming the keys, when a duration is not
-positive, when `admin_renew_before` or `refresh_window` is not shorter
-than `admin_lifetime`, or when `clock_skew` is not shorter than
-`scoped_max_lifetime`.
+While expiry is on, the daemon refuses to start, naming the keys, when
+a duration is not positive, when `admin_renew_before` is shorter than
+the hourly check of §4, when `admin_renew_before` or `refresh_window` is
+not shorter than `admin_lifetime`, or when `clock_skew` is not shorter
+than `scoped_max_lifetime`.
 
 Each setting lives with the binary that uses it. The daemon mints the
 admin token and enforces the ceiling, so those are in `fqd.toml`, as
@@ -196,36 +220,62 @@ dashboard a new token on every connection. A token's lifetime here runs
 from the issue to the expiry of the block that expires first. For an
 admin token the two rules agree: 7 days is shorter than half of 30.
 
-The ceiling defaults to 7 days, not 24 hours, so that an operator can
-give a client that may sit idle (a dashboard over a weekend) a longer
-life, while an attenuation that leaks and is never used still dies
-within a week.
+*Proposed: the ceiling bounds each token's own lifetime, and nothing
+bounds a chain of refreshes.* A token may be refreshed for as long as it
+is in use and not revoked; revocation is what stops it. That is the
+point of a refresh that needs no operator. The ceiling defaults to 7
+days, not 24 hours, so that an operator can give a client that may sit
+idle (a dashboard over a weekend) a longer life, while an attenuation
+that leaks and is never used still dies within a week.
 
 **Turning expiry off.** `expiry = false` in `[edge.tokens]`, for tests
-and CI. The daemon then mints tokens with no times and no time check,
-accepts tokens without them, enforces no ceiling, hands out no refresh,
-and does not renew the host file. An expiry that a token does carry
-still holds, and ids and revocation work as before. At start the daemon
-says so in its banner and logs it at WARN:
+and CI, turns expiry off altogether:
+
+- The daemon mints every token, the host file's included, with no times
+  and no time check.
+- `fq token attenuate` writes no times when the token it attenuates
+  carries none. That is how a client working offline learns the
+  setting: from the token it narrows. Given `--lifetime` for such a
+  token, it says that it ignored it.
+- The daemon accepts tokens with or without times, and holds none to
+  the ceiling or the skew. A token that carries times is due at once: on
+  its next connection its client is handed the same token rebuilt
+  without them (§5), and the hourly check rewrites the host file's in
+  the same way (§4). An expiry a token still carries holds until then.
+- `admin_lifetime`, `admin_renew_before`, `scoped_max_lifetime`,
+  `refresh_window` and `clock_skew` are ignored. Each one set in the
+  file gets a WARN line at start that names it.
+- Ids, the register and revocation work as before.
+
+At start the daemon says that expiry is off, in its banner and at WARN:
 
 ```text
 edge: TOKEN EXPIRY IS OFF ([edge.tokens] expiry = false): tokens this daemon mints never expire. For tests and CI only.
 ```
 
-Turning expiry back on makes every token minted while it was off *not
-recognised*, since it carries no expiry; its clients re-pair.
+Turning expiry back on makes every token without times *not
+recognised*. The daemon replaces the host file's (§4), and clients
+re-pair as §9 describes.
 
 ### 4. The admin token on the host
 
 `<state>/edge/admin.token` stays where it is: one line, mode 0600, never
 printed. The daemon keeps the token in it usable. At start, and then
-once an hour, it reads the token in the file, and:
+once an hour, it reads the token in the file:
 
-- if that token has `admin_renew_before` or less to live, or has
-  expired, the daemon writes a refresh of it: the same id, principal and
-  grants, newly issued, living `admin_lifetime`;
-- if the file is missing or unreadable, or its token is not recognised
-  or is revoked, the daemon mints a new admin token, with a new id.
+- If the token is valid and has `admin_renew_before` or less to live,
+  or, with expiry off, carries times, the daemon renews it: the same id,
+  principal and grants, newly issued under the current settings.
+- *Proposed:* if the file is missing or unreadable, or its token is not
+  recognised, has expired or is revoked, the daemon mints a new admin
+  token with a new id, writes it, and logs a WARN that names the reason.
+  This reverses the rule [#545](https://github.com/bricef/factor-q/issues/545) left in place, that a daemon which loaded
+  its identity never mints a second admin token. It is what lets every
+  client on the host recover by itself (§6), and it is how an operator
+  rotates the admin token: revoking its id kills every copy, and the
+  daemon writes a new one at once (§7). Deleting the file makes a new
+  one at the next check and leaves the old one's copies valid until
+  they expire or are revoked.
 
 It writes a temporary file beside the old one, created 0600, flushes it
 to disk, and renames it over the old one, so a reader sees the old token
@@ -233,20 +283,10 @@ or the new one and never part of either. It logs the path and the new
 expiry, never the token. A write that fails is logged and tried again at
 the next check; the daemon keeps serving.
 
-A client whose token has expired re-pairs from that file. The pin stored
-for the address is kept:
-
-```sh
-fq connect <addr> --token "$(cat <state>/edge/admin.token)"
-```
-
-On the dogfood stack the file is read with
-`docker compose exec fqd cat /var/lib/factor-q/state/edge/admin.token`.
-
 Every copy of the admin token shares one id: the file's, and each
-client's paired from it. Revoking that id revokes them all, and the
-daemon then writes a new admin token, with a new id, to the file at
-once (§6).
+client's paired from it. A client whose copy has expired re-pairs from
+the file with `fq connect`, keeping the pin it has stored; a client on
+the daemon's own host does it by itself (§6).
 
 ### 5. Clients refresh their own tokens
 
@@ -273,17 +313,17 @@ block. The authority block keeps its id, principal and grants, and is
 signed again, issued now, living `admin_lifetime`. Each attenuation
 block keeps its id, narrowing and label, issued now, living the lifetime
 it was made with (its `expires` minus its `issued_at`, as presented).
-The refreshed token has the same authority as the old one and never
-more, and an attenuated token stays attenuated and under the ceiling.
-The daemon logs every refresh with the token's ids and the peer's
-address.
+With expiry off, the blocks come back without times. The refreshed token
+has the same authority as the old one and never more, and an attenuated
+token stays attenuated and under the ceiling. The daemon logs every
+refresh with the token's ids and the peer's address.
 
 The old token stays valid until its own expiry; a refresh never revokes
 it. One token is often held by several clients: the admin token by the
 host file, the operator's laptop and the daemon container's own `fq`; a
 dashboard's token by a second dashboard. Revoking on refresh would cut
 every other holder off at the first one's refresh. Because every copy
-shares its ids, revoking the token still reaches all of them (§6).
+shares its ids, revoking the token still reaches all of them (§7).
 
 A client stores the refreshed token so that an interrupted write never
 loses the one that works:
@@ -296,19 +336,56 @@ loses the one that works:
   over the connection it has. A refresh that cannot be stored is a
   warning on stderr, and the command still runs, since the old token is
   still valid.
-- `fq-dashboard` reads its token from a file it owns
-  (`--edge-token-file`, `FQ_EDGE_TOKEN_FILE`), in a directory it can
-  write, and stores a refresh the same way: temporary file, flush,
-  rename. It refreshes once at a time, however many page requests find
-  the token due together. `FQ_EDGE_TOKEN` and `--edge-token` go: a token
-  in the environment cannot be replaced, and a dashboard restarted after
-  its token's lifetime would come back with an expired one.
+- `fq-dashboard` keeps its live token in a file it owns, in a directory
+  it can write (`--edge-token-file`, `FQ_EDGE_TOKEN_FILE`), and stores a
+  refresh there the same way: temporary file, flush, rename. It
+  refreshes once at a time, however many page requests find the token
+  due together.
 
-Every `fq` pairing refreshes this way, the one inside the daemon's
-container too. Its health check connects every 30 seconds, so it is
-never idle long enough to expire.
+`FQ_EDGE_TOKEN` stays, as the dashboard's seed. Whenever the file holds
+no token the daemon accepts, the dashboard presents the seed, and writes
+it to the file once the daemon accepts it. An operator gives the
+dashboard a new token as today, through its environment. Without a token
+file, the dashboard keeps a refresh in memory only, and says at start
+that a restart after its token's lifetime will need a new seed.
 
-### 6. Revocation
+A dashboard with no usable token, because none is set or the daemon
+refuses every one it has, stays up. Each page says it is not paired,
+gives the daemon's reason, and shows the `fq token attenuate` command
+that mints a token for it; its liveness probe still answers. While it is
+not paired it reads its file again on every request, so a token written
+there takes effect at once.
+
+### 6. A client on the daemon's own host pairs itself
+
+`fq` finds the daemon's state directory the way the daemon finds it from
+its environment: `FQ_STATE_DIR`, else `$XDG_STATE_HOME/factor-q`, else
+`~/.local/state/factor-q`. `fq` reads no `fqd.toml`, so a directory set
+only by `[state] directory` there is not found. When `fq` can read
+`edge/admin.token` and `edge/fingerprint` in that directory, and it has
+no pairing for the address it is about to use, or the daemon refuses
+the token it has stored, it pairs itself. It dials the address pinned to
+the fingerprint in the file, presents the token in the file, stores the
+pairing once the daemon accepts it, and says so on stderr.
+
+The pin is what makes this safe: the token goes only to a daemon that
+holds that identity's key. A pin already stored for the address that
+differs from the file's fingerprint stops it, since that address is
+another daemon, and `fq` says so instead of pairing.
+
+The daemon container's own `fq` is such a client: it shares the
+daemon's volume, and `FQ_STATE_DIR` points into it. It recovers by
+itself from whatever left its token unusable: tokens in the old form
+after the upgrade, a revoked admin id, an old backup restored, expiry
+turned off and then on. In each case the daemon has already written a
+usable token to the file (§4), and the client takes it. The health
+check, the unattended backup and the unattended deploy ask the daemon
+through this client, so none of them waits for a person.
+
+A client on another machine, or one that cannot read the daemon's
+files, re-pairs by hand.
+
+### 7. Revocation
 
 **The list.** The control-plane store gains two tables:
 
@@ -320,19 +397,19 @@ never idle long enough to expire.
   label, its grants or narrowing, its issue time, the latest expiry the
   daemon knows for it, and when the daemon first saw it.
 
-The schema step that adds them creates tables and reads or changes no
-existing row. It is safe to run unattended at a daemon's start
-([#1150](https://github.com/bricef/factor-q/issues/1150)), it has
-nothing to record ([#1151](https://github.com/bricef/factor-q/issues/1151)),
-and it runs inside the ladder's single transaction like every rung.
+One schema step adds both. It creates tables and reads or changes no
+existing row, so it is safe to run unattended at a daemon's start
+([#1150](https://github.com/bricef/factor-q/issues/1150)), and it has nothing to record
+([#1151](https://github.com/bricef/factor-q/issues/1151)). One step
+rather than two gives a rollback one step it cannot cross ([#752](https://github.com/bricef/factor-q/issues/752)) instead
+of two.
 
 The daemon writes a register row when it mints a token, updates its
 expiry when it refreshes one, and adds every id of a presented token
 that it has not seen before. A presented token names every block in its
 chain, so an attenuation the daemon only ever sees inside a later one is
 registered too. An attenuated token that is never presented is not in
-the register. Revoking its parent covers it all the same, and revoking
-it directly needs its id (below).
+the register. Revoking its parent covers it all the same.
 
 **What is checked**: rule 5 of §2, when the token is presented and on
 every request.
@@ -342,10 +419,25 @@ every request.
 - `token.list` and `token.get`: the register, with each id's status.
   They are generic reads, so they need `read:token`.
 - `token.revoke`: a command that needs `grant:token`, the verb fq-store's
-  gate also asks of a revoker. It takes an id, records the revocation
-  (an id the daemon has never seen is recorded too), and answers with a
-  receipt naming the token. The admin token holds `grant:token`; an
-  attenuation holds it only if its narrowing kept it.
+  gate also asks of a revoker. It takes an id, or a token whose own id
+  it revokes, records the revocation, and answers with a receipt naming
+  the token.
+
+*Proposed: who may revoke what.* A token that holds `grant:token` may
+revoke its own id, and any id attenuated from it: the register shows
+the descent, or the token given to `token.revoke` proves it. It may
+never revoke an id above its own in its chain, so a narrowed token
+cannot cut off the token it came from. Only an admin token, the
+authority block alone with no attenuation, may revoke any id, one the
+daemon has never seen included. A token without `grant:token` cannot
+revoke, not even itself, because a command declares the authority it
+needs; the operator revokes it with a token that holds that authority.
+
+*Proposed: a revocation is also an event.* Each one is recorded as a
+`token.revoked` event (the id, the id of the token that revoked it, the
+time), so the audit trail holds it as it holds every other operator
+action. The daemon never reads the list back from events; the list
+itself lives in the control-plane store only.
 
 **The commands.** `fq token list` (with `--json`, as everywhere):
 
@@ -360,9 +452,12 @@ Attenuated tokens appear once the daemon has seen them presented.
 
 `fq token revoke <id>` takes a full id, or a prefix of at least eight
 characters that names one id the daemon knows; a full id it does not
-know is recorded as given. `fq token revoke --token -` reads a token on
-stdin, which keeps it out of the shell's history, and revokes that
-token's own id, the id of its last block:
+know is recorded as given, by an admin token. `fq token revoke --token -`
+reads a token on stdin, which keeps it out of the shell's history, and
+sends it, so the daemon can check its signature and register its chain.
+It revokes that token's own id, the id of its last block, and never an
+ancestor's: revoking a leaked dashboard token must not revoke the admin
+token it came from.
 
 ```text
 revoked 8b20d4aa915c (attenuated, "dashboard": read:agent read:control read:cost read:event read:invocation read:operator_signal read:turn)
@@ -376,7 +471,7 @@ revoked 3f9a1c2e70b1 (admin: *:*) and every token attenuated from it, 2 that the
   8b20d4aa915c  attenuated  dashboard
   c1e07f550d2e  attenuated  ci
 The admin token on the daemon's host was one of them: the daemon wrote a new one to <state>/edge/admin.token.
-Re-pair every client from it, this one included.
+Clients on the daemon's host pair again by themselves; re-pair the others from it, this one included.
 ```
 
 When the id is one that the caller's own token carries, `fq` asks for
@@ -386,12 +481,24 @@ command cuts its own client off.
 A revocation takes effect at the next request on every connection. It
 cannot be undone. A token revoked by mistake is replaced with a new one.
 
-### 7. Restore
+**A list that vanishes says so.** When the daemon opens a control-plane
+store that it has just created, under an edge identity it loaded rather
+than minted, every revocation made under that identity is gone: the
+cache directory was emptied, or the store was deleted. The daemon says
+so at start, in its banner and at WARN, and raises an operator alert,
+`edge.revocations_lost`, so that the warning outlives the container's
+log:
+
+```text
+edge: the control-plane store at <cache>/control-plane.db is new, but the edge identity at <state>/edge is not: every token revoked under this identity before now is accepted again. Restore the store from a backup, or rotate the identity.
+```
+
+### 8. Restore
 
 A backup holds the control-plane store as it was when the backup was
 taken. Restoring it brings back that revocation list, so a token revoked
 after the backup was taken works again. The restore says so before it
-acts, and carries the current revocations across.
+acts, and carries the current revocations across when it can.
 
 Two `fqd` subcommands do the carrying, run while the daemon is stopped.
 They belong to `fqd` because the store is `fqd`'s: `fq` links no SQL,
@@ -399,10 +506,12 @@ and during a restore there is no daemon to ask.
 
 - `fqd revocations export <file>` opens the store named by `fqd.toml`
   read-only and writes its revocation list to the file as JSON: ids,
-  times and revokers. An id is not a secret; no id authenticates.
+  times and revokers, and the edge identity the list belongs to (its
+  token root's public key). An id is not a secret; no id authenticates.
 - `fqd revocations import <file>` adds to the store every revocation in
-  the file that the store does not hold. It only ever adds: revocations
-  accumulate, and nothing un-revokes a token.
+  the file that the store does not hold, if the file names the same
+  edge identity as the state directory beside the store. It only ever
+  adds: revocations accumulate, and nothing un-revokes a token.
 
 A bare `fqd` is still the daemon.
 
@@ -410,68 +519,84 @@ A bare `fqd` is still the daemon.
 
 ```text
 restore: <set> was taken 2026-12-01T03:30:00Z.
-restore: a restore loses every token revocation made after its backup was taken: a token revoked since 2026-12-01T03:30:00Z works again once this backup is back. This restore carries the current revocations across: it exports them from the live store before replacing it, and imports them into the restored store before the stack comes up.
+restore: a restore loses every token revocation made after its backup was taken: a token revoked since 2026-12-01T03:30:00Z works again once this backup is back, unless the current revocations are carried across.
 ```
 
-With the stack down, it exports the list on the build the live store
-belongs to (the tag `.env` names before the restore), restores the
-volumes, and imports the list on the build the stack will come up on, so
-neither step opens a store that a newer build wrote. Only then does it
-bring the stack up, so the daemon never serves the restored store
-without the carried revocations:
+Then, in order:
 
-```text
-restore: exported 4 revocations from the live store
-restore: imported 4 revocations into the restored store (1 was not in the backup)
-```
+1. It takes the stack down and exports the list from the live store, on
+   the build that store belongs to (the tag `.env` names before the
+   restore). If the export fails, it brings the stack back up on the
+   volumes it has not touched, and stops:
 
-With no live store to read, as on a fresh host or after losing one:
+   ```text
+   restore: could not read the live store's revocations (<the error>). Nothing was restored, and the stack is back up as it was. Run again with --lose-revocations to restore without carrying them.
+   ```
 
-```text
-restore: there is no live control-plane store here, so no revocation can be carried: every revocation made after 2026-12-01T03:30:00Z is lost. Revoke those tokens again (fq token revoke), or rotate the edge identity if you cannot tell which they were.
-```
+   With `--lose-revocations` it goes on without them. With no live
+   store at all, as on a fresh host or after losing one, there is
+   nothing to export, and it says so:
 
-A live store whose list cannot be read stops the restore before
-anything changes. `--lose-revocations` restores without them, once the
-operator has been told what that loses.
+   ```text
+   restore: there is no live control-plane store here, so no revocation can be carried: every revocation made after 2026-12-01T03:30:00Z is lost. Revoke those tokens again (fq token revoke), or rotate the edge identity if you cannot tell which they were.
+   ```
 
-### 8. Tokens minted before this change
+   Otherwise it says what it will carry:
 
-They carry no id and no expiry, so §2 refuses them as *not recognised*.
-No shim reads them. On the first start of a build with this change:
+   ```text
+   restore: carrying 4 revocations across the restore
+   ```
 
-- the daemon finds the token in the host file not recognised, and writes
-  a new admin token, with a new id, in its place (§4);
-- every `fq` pairing is refused, with a message that says to re-pair
-  from the host file;
-- the dashboard's token is refused.
+2. It restores the volumes.
+3. It imports the list on the build the stack will come up on, so
+   neither step opens a store that a newer build wrote. If the restored
+   edge identity is not the one the list belongs to, the backup is of
+   another instance: none of the live tokens verifies against it, so
+   there is nothing to protect, and it carries nothing and says so. If
+   that build predates this change, it cannot hold the list, and it
+   says so.
 
-The operator re-pairs each `fq` with
-`fq connect <addr> --token "$(cat <state>/edge/admin.token)"`, the
-daemon container's own pairing first: until it is re-paired, its health
-check fails, and the unattended backup and deploy, which ask the daemon
-through that pairing, defer. The operator then attenuates a new token
-into the dashboard's token file.
+   ```text
+   restore: imported 4 revocations into the restored store (1 was not in the backup)
+   ```
 
-The preamble's answer changes shape (§5), so an `fq` and an `fqd` on
-either side of this change cannot talk to each other. Both are upgraded
-together.
+4. Only then does it bring the stack up, so the daemon never serves the
+   restored store without the carried revocations.
 
-### 9. What this decision does not cover
+A restore runs the `restore.sh` of the build `.env` names. The first one
+across this change may therefore be a script from before it, which
+prints no warning and carries nothing. That loses nothing a revocation
+protects. If the live daemon predates this change, there is no list to
+lose. If `.env` was set back to a build from before this change to
+restore a backup from before it, the build it brings up gives the expiry
+check no time, so it can use no token in the new form, revoked or not.
+
+### 9. Tokens minted before this change
+
+They carry no id and no expiry, and §2 refuses them as *not recognised*.
+No shim reads or upgrades them, and a refresh cannot rebuild them. The
+daemon replaces the host file's token with one in the new form (§4).
+Clients on the daemon's host pair themselves again from it (§6). A
+dashboard says it is not paired until it is given a new seed (§5). A
+client on another machine re-pairs by hand.
+
+The preamble's answer changes shape (§5), so an `fq` and an `fqd` from
+either side of this change cannot talk to each other.
+
+### 10. What this decision does not cover
 
 - **Where the stores live.** The revocation list sits in the
-  control-plane store, which is under `[cache] directory`;
-  [#362](https://github.com/bricef/factor-q/issues/362) moved the
-  identity and not the stores. The list has that store's durability.
-  A cleaner that empties the cache directory loses the revocations along
-  with the archive and the trigger claims, and an operator who backs up
-  only `<state>/edge/` keeps the identity without its revocations. The
-  dogfood backup copies both.
-- **A rollback across this change.** Its schema rung and its token form
+  control-plane store, which is under `[cache] directory`; [#362](https://github.com/bricef/factor-q/issues/362) moved
+  the identity and not the stores. The list has that store's durability.
+  A cleaner that empties the cache directory loses the revocations,
+  along with the archive and the trigger claims, and the daemon says so
+  (§7). An operator who backs up only `<state>/edge/` keeps the identity
+  without its revocations.
+- **A rollback across this change.** Its schema step and its token form
   make it one-way. A build from before it refuses the migrated store
-  ([#752](https://github.com/bricef/factor-q/issues/752)) and every
-  token this build mints, since it gives the expiry check no time. The
-  way back is the backup taken before the upgrade.
+  ([#752](https://github.com/bricef/factor-q/issues/752)) and can use no token this build mints, since it gives the
+  expiry check no time. The way back is the backup taken before the
+  upgrade.
 - **Per-client tokens at pairing.** `fq connect` stores the token it is
   given, and does not exchange it for one of its own. A client that must
   be revocable on its own gets an attenuation, which has its own id.
@@ -480,8 +605,8 @@ together.
 - **fq-store's grant tokens**, which have their own expiry and their own
   grant revocation.
 - **mTLS.** ADR-0031's deferral stands.
-- **Comparing the pinned fingerprint in constant time**, which
-  [#404](https://github.com/bricef/factor-q/issues/404) also asks for. It is a fix, not a decision.
+- **Comparing the pinned fingerprint in constant time**, which [#404](https://github.com/bricef/factor-q/issues/404) also
+  asks for. It is a fix, not a decision.
 - **Pruning the register or the list.** Both grow by a row per token,
   and neither is swept.
 
@@ -491,13 +616,17 @@ together.
   admin token, its own lifetime for an attenuation. A token in use
   refreshes itself, whoever holds it. Revocation is what stops a token
   in use.
-- A client idle past its token's expiry has to re-pair: a laptop unused
-  for a month, a dashboard down for longer than its token's lifetime. An
-  attenuation for a client that may sit idle can be given a longer life,
-  up to the ceiling.
+- A client on another machine that sits idle past its token's expiry
+  re-pairs by hand: a laptop unused for a month, say. Clients on the
+  daemon's host never need a person to re-pair (§6), and a dashboard
+  that loses its token says so and stays up (§5).
+- Anyone who can read the daemon's state directory can pair as admin
+  without being handed the token, as they always could by reading the
+  file.
 - Revoking the admin token cuts off every client paired from it, every
   attenuation of it (the dashboard's), and the copy in the host file.
-  The daemon writes a new one, and every client re-pairs.
+  The daemon writes a new one, clients on its host pair again by
+  themselves, and the others re-pair by hand.
 - The register lists only the attenuations the daemon has seen
   presented.
 - The daemon reads the revocation list on every request, which is a
@@ -506,14 +635,13 @@ together.
   tokens early, and one that jumps back extends them.
 - Each refresh leaves one more valid copy of a token until the older
   copy expires, so a holder has at most a few valid copies at a time.
+- The dashboard's token file holds only a credential its seed or a new
+  attenuation replaces, so a backup that leaves it out loses nothing
+  that cannot be replaced.
 - `fqd` takes subcommands for the first time.
 - Attenuation is limited to the form `fq-edge` writes. Biscuit tooling
   that appends a block of another form makes a token the daemon
   refuses.
-- The dogfood stack changes. The dashboard's token moves from
-  `.secrets/dashboard.env` to a file in a directory the dashboard can
-  write. The README's pairing, dashboard and restore sections change, and
-  `restore.sh` prints the warning and carries the revocations.
 
 ## Alternatives considered
 
@@ -544,8 +672,25 @@ together.
 - **The refresh window in `fq.toml`.** That is two places to set it, as
   the dashboard reads no `fq.toml`, and a client cannot check it against
   the lifetimes the daemon mints. The daemon knows both.
-- **Keeping `FQ_EDGE_TOKEN` and refreshing in memory.** A restart brings
-  back the original token, expired once its lifetime has passed.
+- **Re-pairing the daemon container's client by hand after the
+  upgrade.** Until someone does, its health check fails and the
+  unattended backup and deploy defer, while the deploy has reported
+  success. Pairing from the files the client already shares with the
+  daemon needs no one.
+- **Dropping `FQ_EDGE_TOKEN` for the token file.** It would break the
+  dogfood stack's dashboard secrets and compose service, the dashboard's
+  own tests of its environment and its help text, its README, and every
+  dashboard set up from v0.0.1. As the seed, it breaks none of them.
+- **A dashboard that refuses to start without a usable token**, as it
+  does today. An unattended deploy rolls back a service that exits, and
+  would do so every hour. One that stays up and says it is not paired
+  leaves the rest of the stack deployable.
+- **Refreshing the dashboard's token in memory only.** A restart after
+  the token's lifetime brings back an expired seed. That remains only
+  the fallback when no token file is configured.
+- **Two schema steps, one per table.** Each schema step is one a
+  rollback cannot cross ([#752](https://github.com/bricef/factor-q/issues/752)); one step makes that one place instead of
+  two.
 - **Carrying revocations with `fq`, over the edge, after the restore.**
   The restored daemon would serve without them until the import, and the
   pairing `fq` needs may be one the restore has just brought back

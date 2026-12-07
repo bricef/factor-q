@@ -2,10 +2,7 @@
 
 ## Status
 
-Accepted 2026-07-20 by Brice — proposed 2026-07-17. Refined by
-[ADR-0039](../draft/0039-edge-tokens-expire-refresh-and-revoke.md)
-(draft): the capability tokens of Appendix A expire, refresh themselves
-while in use, and can be revoked.
+Accepted 2026-07-20 by Brice — proposed 2026-07-17.
 
 ## Context
 
