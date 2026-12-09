@@ -2,14 +2,19 @@
 # ops/dogfood/deploy.sh — tag-bump deploy for the compose stack (ADR-0035,
 # #587 slice 4).
 #
-#   deploy.sh                 deploy the newest main build (what the images'
-#                             `main-latest` tag names right now)
-#   deploy.sh <sha>           deploy that build — a rollback is this command
-#                             with an older sha (a unique prefix is fine when
-#                             the images are already on this host)
+#   deploy.sh                 deploy the newest build of the channel this
+#                             instance follows (FQ_DEPLOY_TRACK in .env):
+#                             `main` (the default) is what the images'
+#                             `main-latest` tag names right now, `release`
+#                             is the repository's latest published release
+#   deploy.sh <sha>           deploy that main build — a rollback is this
+#                             command with an older sha (a unique prefix is
+#                             fine when the images are already on this host)
+#   deploy.sh <vX.Y.Z>        deploy that release, by its tag (#1183)
 #   deploy.sh --force [...]   proceed even if already running the target
 #                             (a .env, fqd.toml or secrets change)
-#   deploy.sh --auto          unattended (the ops service's schedule): defer
+#   deploy.sh --auto          unattended (the ops service's schedule), on
+#                             the channel FQ_DEPLOY_TRACK names: defer
 #                             while an invocation is in flight, and roll back
 #                             by itself when the new build does not come up —
 #                             continuous delivery with the same drain, checks
@@ -28,6 +33,17 @@
 #   deploy.sh --refresh-tracked <build stack dir> <instance dir>
 #                             lay a build's compose.yml and infra/ over an
 #                             instance's and exit — the third seam
+#   deploy.sh --resolve <target>
+#                             print the tag a deploy of <target> ("latest",
+#                             a sha or a vX.Y.Z) would write to FQ_TAG, and
+#                             the commit it runs, and exit — the fourth
+#                             seam (FQ_DEPLOY_TRACK, FQ_IMAGE_REPO and
+#                             FQ_RELEASE_REPO from the environment, with
+#                             .env's defaults)
+#   deploy.sh --verify <tag> <sha>
+#                             check every image the stack runs, pulled by
+#                             <tag>, reports <sha> (and a release's version)
+#                             and exit — the fifth (FQ_IMAGE_REPO likewise)
 #
 # A build carries its stack definition, not only its binaries: the fq-ops
 # image holds ops/dogfood/compose.yml and infra/ (`fq-ops stack`), and a
@@ -47,10 +63,13 @@
 # The host never compiles and never fetches a tarball. Every merge to main
 # publishes one image per binary to ghcr.io/bricef (`FQ_IMAGE_REPO` in .env),
 # tagged with the twelve-hex commit the binary inside reports; `main-latest`
-# is a moving alias for the newest. A deploy is: pull the target tag, prove
-# every image's binary reports it, write FQ_TAG in .env, `docker compose up
-# -d`. The registry keeps every tag, so the deploy history is the registry
-# and the rollback mechanism is the same command with an older sha.
+# is a moving alias for the newest. A tagged release publishes the same
+# images tagged with its version (vX.Y.Z) and its commit (#1183). A deploy
+# is: pull the target tag, prove every image's binary reports its commit
+# (and, for a release, its version), write FQ_TAG in .env, `docker compose
+# up -d`. The registry keeps every tag, so the deploy history is the
+# registry and the rollback mechanism is the same command with the tag
+# that was live before.
 #
 # Contract: exits 0 ONLY when the daemon, watcher, dashboard and scheduler
 # containers run the target tag — checked on the running containers'
@@ -336,7 +355,7 @@ refresh_tracked() {  # $1 = a build's stack dir, $2 = the instance dir → one l
 # A build's stack directory, unpacked into $2. Fails for a build from
 # before the image carried one: `stack` is then an unknown verb (exit 2),
 # and the instance's files are left as they are.
-stack_of_build() {  # $1 = sha, $2 = dir
+stack_of_build() {  # $1 = tag, $2 = dir
     docker run --rm "$REPO/fq-ops:$1" stack 2>/dev/null | tar -C "$2" -xf - 2>/dev/null
 }
 
@@ -344,6 +363,145 @@ if [ "${1:-}" = "--refresh-tracked" ]; then
     [ $# -eq 3 ] || { echo "usage: deploy.sh --refresh-tracked <build stack dir> <instance dir>" >&2; exit 2; }
     refresh_tracked "$2" "$3"
     exit $?
+fi
+
+# --- which build: a target on a track → $TAG and $SHA ----------------------
+# TAG is what FQ_TAG holds and every image is pulled by: a main build's
+# twelve-hex commit, or a release's vX.Y.Z (#1183). SHA is the commit the
+# binaries in those images report. For a main build the two are the same.
+
+# The embedded-SHA readers, on an image rather than a file: the binary is
+# run through its entrypoint with --version. Every binary prints
+# "<name> <semver> (<sha> <target>)" (#1185); the ops image, which holds
+# no binary, prints "fq-ops <sha>", and so did the Go adapters and the
+# dashboard in builds from before #1185, which a rollback can still meet.
+# A "-dirty" suffix names an unclean build tree.
+version_line() { docker run --rm "$1" --version 2>/dev/null; }   # $1 = image ref
+sha_in() {     # $1 = a --version line → the commit
+    case "$1" in
+        *"("*) printf '%s' "$1" | sed -nE 's/.*\(([0-9a-f]+(-dirty)?) .*/\1/p' ;;
+        *)     printf '%s' "$1" | awk '{print $2}' ;;
+    esac
+}
+semver_in() {  # $1 = a --version line → the release version, or "" (fq-ops)
+    case "$1" in *"("*) printf '%s' "$1" | awk '{print $2}' ;; esac
+}
+version_sha() {  # $1 = image ref
+    local out
+    out="$(version_line "$1")" || return 1
+    sha_in "$out"
+}
+
+# The repository's latest published release, as GitHub's API names it:
+# never a draft and never a pre-release, so a release workflow's draft is
+# not deployed before the maintainer publishes it. Asked of the public API
+# without a token; an hourly deploy is one call an hour. No answer is an
+# empty line.
+latest_release() {
+    curl -fsSL "https://api.github.com/repos/$RELEASE_REPO/releases/latest" 2>/dev/null \
+        | jq -r '.tag_name // empty' 2>/dev/null || true
+}
+
+# A release, by its tag: its daemon image must report that version and a
+# clean commit, and the commit is $SHA.
+resolve_release() {  # $1 = vX.Y.Z
+    local ref line
+    [[ "$1" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]] || die "'$1' is not a release tag (vX.Y.Z)"
+    TAG="$1"
+    ref="$REPO/fq-dogfood:$TAG"
+    log "Resolving release $TAG"
+    if ! docker pull -q "$ref" >/dev/null 2>&1; then
+        docker image inspect "$ref" >/dev/null 2>&1 \
+            || die "cannot pull $ref and it is not on this host — a release from before #1183 published no images; logged in to the registry? (docker login ghcr.io)"
+    fi
+    line="$(version_line "$ref")" || die "$ref: --version failed"
+    [ "$(semver_in "$line")" = "${TAG#v}" ] || die "$ref reports '$line', not version ${TAG#v} — tag and content disagree; refusing"
+    SHA="$(sha_in "$line")"
+    [[ "$SHA" =~ ^[0-9a-f]{12}$ ]] || die "$ref reports commit '$SHA', not a clean twelve-hex commit — refusing"
+    ok "$TAG is $SHA"
+}
+
+resolve_target() {  # $1 = latest, a sha or a prefix of one, or a vX.Y.Z; $2 = the track
+    case "$1" in
+        latest)
+            case "$2" in
+                main)
+                    log "Resolving $REPO main-latest"
+                    docker pull -q "$REPO/fq-dogfood:main-latest" >/dev/null \
+                        || die "cannot pull $REPO/fq-dogfood:main-latest — logged in to the registry? (docker login ghcr.io)"
+                    SHA="$(version_sha "$REPO/fq-dogfood:main-latest")"
+                    [[ "$SHA" =~ ^[0-9a-f]{12}$ ]] || die "main-latest's fqd reports '$SHA', not a twelve-hex commit — refusing"
+                    TAG="$SHA"
+                    ok "main-latest is $SHA" ;;
+                release)
+                    log "Resolving the latest release of $RELEASE_REPO"
+                    local latest
+                    latest="$(latest_release)"
+                    [ -n "$latest" ] || die "cannot learn the latest release of $RELEASE_REPO from GitHub's API (FQ_RELEASE_REPO in .env)"
+                    resolve_release "$latest" ;;
+                *) die "FQ_DEPLOY_TRACK is '$2': it is main or release" ;;
+            esac ;;
+        v[0-9]*) resolve_release "$1" ;;
+        *)
+            if [[ "$1" =~ ^[0-9a-f]{12}$ ]]; then
+                SHA="$1"
+            else
+                # A prefix resolves against the images already on this host —
+                # the local deploy history — never against the registry.
+                [[ "$1" =~ ^[0-9a-f]{4,11}$ ]] || die "'$1' is neither a release tag (vX.Y.Z), a twelve-hex commit nor a hex prefix of one"
+                local matches
+                mapfile -t matches < <(docker images --format '{{.Tag}}' "$REPO/fq-dogfood" | grep -E "^${1}[0-9a-f]*$" | sort -u)
+                [ "${#matches[@]}" -ge 1 ] || die "no local $REPO/fq-dogfood tag starts with '$1' — give the full twelve-hex commit to pull it"
+                [ "${#matches[@]}" -eq 1 ] || die "ambiguous prefix '$1': ${matches[*]}"
+                SHA="${matches[0]}"
+            fi
+            TAG="$SHA"
+            ok "target is $SHA" ;;
+    esac
+}
+
+# What an instance follows when its .env names no track, and where releases
+# come from when it names no repository. `main` is what every instance did
+# before there were releases to follow, so one that says nothing keeps it.
+DEFAULT_TRACK=main
+DEFAULT_RELEASE_REPO=bricef/factor-q
+
+if [ "${1:-}" = "--resolve" ]; then
+    [ $# -eq 2 ] || { echo "usage: deploy.sh --resolve <target>" >&2; exit 2; }
+    REPO="${FQ_IMAGE_REPO:-ghcr.io/bricef}"
+    RELEASE_REPO="${FQ_RELEASE_REPO:-$DEFAULT_RELEASE_REPO}"
+    QUIET=1
+    resolve_target "$2" "${FQ_DEPLOY_TRACK:-$DEFAULT_TRACK}"
+    printf '%s %s\n' "$TAG" "$SHA"
+    exit 0
+fi
+
+# The coherence check deploy.sh always made on a bundle, on the images: the
+# binary inside each image the deploy runs, pulled by $TAG, must report the
+# commit $SHA, with no -dirty; under a release's tag, every binary must
+# report the release's version too (the ops image prints none).
+verify_images() {
+    local svc ref line got
+    log "Verifying every image's binary reports $SHA"
+    for svc in "${IMAGE_SERVICES[@]}"; do
+        ref="$REPO/${IMAGE_OF[$svc]}:$TAG"
+        line="$(version_line "$ref")" || die "$ref: --version failed"
+        got="$(sha_in "$line")"
+        [ "$got" = "$SHA" ] || die "$ref reports '$got', not $SHA — tag and content disagree; refusing"
+        if [ "$TAG" != "$SHA" ]; then
+            got="$(semver_in "$line")"
+            [ -z "$got" ] || [ "$got" = "${TAG#v}" ] || die "$ref reports version '$got', not ${TAG#v} — tag and content disagree; refusing"
+        fi
+    done
+    ok "fqd, github-watcher, fq-cron, fq-dashboard and fq-ops all report $SHA$([ "$TAG" = "$SHA" ] || printf ' (%s)' "$TAG")"
+}
+
+if [ "${1:-}" = "--verify" ]; then
+    [ $# -eq 3 ] || { echo "usage: deploy.sh --verify <tag> <sha>" >&2; exit 2; }
+    REPO="${FQ_IMAGE_REPO:-ghcr.io/bricef}"
+    TAG="$2" SHA="$3" QUIET=1
+    verify_images
+    exit 0
 fi
 
 FORCE=0
@@ -390,57 +548,38 @@ fi
 
 REPO="$(sed -n 's/^FQ_IMAGE_REPO=\(.*\)$/\1/p' .env | tail -1)"
 REPO="${REPO:-ghcr.io/bricef}"
+# Which channel `deploy` with no target, and so `deploy --auto`, follows:
+# main's newest build (the default) or the latest release (#1183). A
+# setting of the instance, not of a build: what a build carries (its
+# compose.yml and infra/, its ops image's crontab) changes with every
+# deploy, so a choice carried there would flip between builds that
+# disagree.
+TRACK="$(sed -n 's/^FQ_DEPLOY_TRACK=\(.*\)$/\1/p' .env | tail -1)"
+TRACK="${TRACK:-$DEFAULT_TRACK}"
+RELEASE_REPO="$(sed -n 's/^FQ_RELEASE_REPO=\(.*\)$/\1/p' .env | tail -1)"
+RELEASE_REPO="${RELEASE_REPO:-$DEFAULT_RELEASE_REPO}"
 CURRENT="$(sed -n 's/^FQ_TAG=\(.*\)$/\1/p' .env | tail -1)"
 # What a failed deploy rolls back to: the tag that was live before, if it
 # differs from the target (a forced redeploy of the live tag has none).
 DEPLOY_CMD="docker compose run --rm ops deploy"   # how a human spells this script (ADR-0036)
-rollback_hint() { if [ -n "$CURRENT" ] && [ "$CURRENT" != "$SHA" ]; then echo "Roll back: $DEPLOY_CMD $CURRENT"; else echo "Roll back: $DEPLOY_CMD <an earlier sha — docker images $REPO/fq-dogfood>"; fi; }
+rollback_hint() { if [ -n "$CURRENT" ] && [ "$CURRENT" != "$TAG" ]; then echo "Roll back: $DEPLOY_CMD $CURRENT"; else echo "Roll back: $DEPLOY_CMD <an earlier tag — docker images $REPO/fq-dogfood>"; fi; }
 
-# The embedded-SHA readers, on an image rather than a file: the binary is
-# run through its entrypoint with --version. Every binary prints
-# "<name> <semver> (<sha> <target>)" (#1185); the ops image, which holds
-# no binary, prints "fq-ops <sha>", and so did the Go adapters and the
-# dashboard in builds from before #1185, which a rollback can still meet.
-# A "-dirty" suffix names an unclean build tree.
-version_sha() {  # $1 = image ref
-    local out
-    out="$(docker run --rm "$1" --version 2>/dev/null)" || return 1
-    case "$out" in
-        *"("*) printf '%s' "$out" | sed -nE 's/.*\(([0-9a-f]+(-dirty)?) .*/\1/p' ;;
-        *)     printf '%s' "$out" | awk '{print $2}' ;;
-    esac
-}
-
-# --- 1. resolve the build to deploy → $SHA -------------------------------
-if [ "$WANT" = "latest" ]; then
-    log "Resolving $REPO main-latest"
-    docker pull -q "$REPO/fq-dogfood:main-latest" >/dev/null \
-        || die "cannot pull $REPO/fq-dogfood:main-latest — logged in to the registry? (docker login ghcr.io)"
-    SHA="$(version_sha "$REPO/fq-dogfood:main-latest")"
-    [[ "$SHA" =~ ^[0-9a-f]{12}$ ]] || die "main-latest's fqd reports '$SHA', not a twelve-hex commit — refusing"
-    ok "main-latest is $SHA"
-else
-    if [[ "$WANT" =~ ^[0-9a-f]{12}$ ]]; then
-        SHA="$WANT"
-    else
-        # A prefix resolves against the images already on this host —
-        # the local deploy history — never against the registry.
-        [[ "$WANT" =~ ^[0-9a-f]{4,11}$ ]] || die "'$WANT' is neither a twelve-hex commit nor a hex prefix of one"
-        mapfile -t matches < <(docker images --format '{{.Tag}}' "$REPO/fq-dogfood" | grep -E "^${WANT}[0-9a-f]*$" | sort -u)
-        [ "${#matches[@]}" -ge 1 ] || die "no local $REPO/fq-dogfood tag starts with '$WANT' — give the full twelve-hex commit to pull it"
-        [ "${#matches[@]}" -eq 1 ] || die "ambiguous prefix '$WANT': ${matches[*]}"
-        SHA="${matches[0]}"
-    fi
-    ok "target is $SHA"
-fi
+# --- 1. resolve the build to deploy → $TAG and $SHA ------------------------
+resolve_target "$WANT" "$TRACK"
+# The commit the live tag runs, for the list of what landed: a main build's
+# tag is its commit; a release's is read off its daemon image, which is on
+# this host because it is running.
+CURRENT_SHA=""
+if [[ "$CURRENT" =~ ^[0-9a-f]{12}$ ]]; then CURRENT_SHA="$CURRENT"
+elif [ -n "$CURRENT" ]; then CURRENT_SHA="$(version_sha "$REPO/fq-dogfood:$CURRENT" || true)"; fi
 
 # --- 2. pull the target and prove it is what it says -----------------------
-# Every image, at the commit tag. A pull that fails is fine when the tag is
-# already here (a rollback while the registry is unreachable); a tag that is
-# neither pullable nor local is not.
-log "Pulling $REPO/*:$SHA"
+# Every image, at the target's tag. A pull that fails is fine when the tag
+# is already here (a rollback while the registry is unreachable); a tag
+# that is neither pullable nor local is not.
+log "Pulling $REPO/*:$TAG"
 for svc in "${IMAGE_SERVICES[@]}"; do
-    ref="$REPO/${IMAGE_OF[$svc]}:$SHA"
+    ref="$REPO/${IMAGE_OF[$svc]}:$TAG"
     if ! docker pull -q "$ref" >/dev/null 2>&1; then
         docker image inspect "$ref" >/dev/null 2>&1 || die "cannot pull $ref and it is not on this host"
         printf '    (using local %s — pull failed)\n' "$ref"
@@ -448,15 +587,7 @@ for svc in "${IMAGE_SERVICES[@]}"; do
 done
 ok "all five images present"
 
-# The coherence check deploy.sh always made on a bundle, on the images: the
-# binary inside each must report the commit its tag claims, with no -dirty.
-log "Verifying every image's binary reports $SHA"
-for svc in "${IMAGE_SERVICES[@]}"; do
-    ref="$REPO/${IMAGE_OF[$svc]}:$SHA"
-    got="$(version_sha "$ref")" || die "$ref: --version failed"
-    [ "$got" = "$SHA" ] || die "$ref reports '$got', not $SHA — tag and content disagree; refusing"
-done
-ok "fqd, github-watcher, fq-cron, fq-dashboard and fq-ops all report $SHA"
+verify_images
 
 # --- 3. early exit when the target is already live -------------------------
 running_image() {  # $1 = service → the image its running container was created from, or ""
@@ -491,15 +622,15 @@ in_flight() {
     printf '%s' "$out" | jq -rn '(try input catch {}) | .executions.in_flight // "unknown"' 2>/dev/null || echo unknown
 }
 
-if [ "$FORCE" != 1 ] && [ "$CURRENT" = "$SHA" ]; then
+if [ "$FORCE" != 1 ] && [ "$CURRENT" = "$TAG" ]; then
     live=1
     for svc in "${IMAGE_SERVICES[@]}"; do
-        [ "$(running_image "$svc")" = "$REPO/${IMAGE_OF[$svc]}:$SHA" ] || { live=0; break; }
+        [ "$(running_image "$svc")" = "$REPO/${IMAGE_OF[$svc]}:$TAG" ] || { live=0; break; }
     done
     if [ "$live" = 1 ]; then
         rm -f "$DOGFOOD/.deploy.deferred"
-        [ "$AUTO" = 1 ] && defer "already running $SHA"
-        ok "already running $SHA — nothing to do (--force to restart anyway)"
+        [ "$AUTO" = 1 ] && defer "already running $TAG"
+        ok "already running $TAG — nothing to do (--force to restart anyway)"
         exit 0
     fi
 fi
@@ -513,12 +644,12 @@ if [ "$AUTO" = 1 ]; then
     busy="$(in_flight)"
     case "$busy" in
         0) ;;
-        unknown) deferring "$SHA" "cannot ask the daemon whether it is idle (not paired? see README) — deferring $SHA" ;;
-        *) deferring "$SHA" "$busy invocation(s) in flight — deferring $SHA" ;;
+        unknown) deferring "$TAG" "cannot ask the daemon whether it is idle (not paired? see README) — deferring $TAG" ;;
+        *) deferring "$TAG" "$busy invocation(s) in flight — deferring $TAG" ;;
     esac
     rm -f "$DOGFOOD/.deploy.deferred"
     QUIET=0
-    log "AUTO DEPLOY ${CURRENT:-<none>} → $SHA (daemon idle; images verified)"
+    log "AUTO DEPLOY ${CURRENT:-<none>} → $TAG (daemon idle; images verified)"
 fi
 
 # --- 4. graceful bring-down --------------------------------------------------
@@ -538,7 +669,7 @@ done
 # for the daemon's "Runtime ready" since the start, then check every
 # container's image. Returns non-zero with the reason on stdout's last
 # line rather than dying, so --auto can roll back.
-bring_up() {  # $1 = sha
+bring_up() {  # $1 = tag (FQ_TAG)
     local tag="$1" started cid reason svc want got stack
     # The build's stack definition first, then its tag: `up` reads both.
     # Reported on stderr so it reaches the terminal and, unattended, the
@@ -600,18 +731,18 @@ bring_up() {  # $1 = sha
     ok "github-watcher, fq-cron, fq-dashboard and ops probes healthy"
 }
 
-[ -n "$CURRENT" ] && [ "$CURRENT" != "$SHA" ] && ok "moving from $CURRENT"
-if ! reason="$(bring_up "$SHA")"; then
+[ -n "$CURRENT" ] && [ "$CURRENT" != "$TAG" ] && ok "moving from $CURRENT"
+if ! reason="$(bring_up "$TAG")"; then
     printf '%s\n' "$reason" | grep -v '^$' | grep -vE '^\S*(==>|✓)' || true
     reason="$(printf '%s\n' "$reason" | tail -1)"
     # Unattended: the previous build is known good — put it back and say so.
     # By hand: stop here and say what to run; the operator may want to look
     # at the failed container first.
-    if [ "$AUTO" = 1 ] && [ -n "$CURRENT" ] && [ "$CURRENT" != "$SHA" ]; then
+    if [ "$AUTO" = 1 ] && [ -n "$CURRENT" ] && [ "$CURRENT" != "$TAG" ]; then
         log "ROLLING BACK to $CURRENT — $reason"
         if bring_up "$CURRENT" >/dev/null; then
-            printf '\033[1;33m%s    ⟲ rolled back to %s after %s failed: %s\033[0m\n' "$(stamp)" "$CURRENT" "$SHA" "$reason" >&2
-            notify "rolled back to $CURRENT — $SHA failed" "$reason"$'\n'"The instance is on $CURRENT, the build it was on before. The failed containers went with the rollback; to look at the failure, deploy by hand — $DEPLOY_CMD $SHA stops on the failed container instead of rolling back. The hourly deploy will try $SHA again unless main moves on."
+            printf '\033[1;33m%s    ⟲ rolled back to %s after %s failed: %s\033[0m\n' "$(stamp)" "$CURRENT" "$TAG" "$reason" >&2
+            notify "rolled back to $CURRENT — $TAG failed" "$reason"$'\n'"The instance is on $CURRENT, the build it was on before. The failed containers went with the rollback; to look at the failure, deploy by hand — $DEPLOY_CMD $TAG stops on the failed container instead of rolling back. The hourly deploy will try $TAG again unless what it follows moves on."
             exit 1
         fi
         die "rollback to $CURRENT ALSO failed — the stack needs a human (docker compose ps; docker compose logs fqd)"
@@ -624,7 +755,7 @@ for name in fq-dogfood github-watcher fq-cron fq-dashboard; do
     i=0
     while read -r tag; do
         [ -n "$tag" ] || continue
-        case "$tag" in main-latest|"$SHA"|"<none>") continue ;; esac
+        case "$tag" in main-latest|"$TAG"|"<none>") continue ;; esac
         i=$((i + 1))
         [ "$i" -le "$KEEP_IMAGES" ] && continue
         docker rmi "$REPO/$name:$tag" >/dev/null 2>&1 && printf '    pruned %s:%s\n' "$name" "$tag"
@@ -640,19 +771,24 @@ done
 # rendered; then in .secrets/env, which it has since left.)
 GHW_REPO="$(docker compose config --format json 2>/dev/null \
     | jq -r '.services["github-watcher"].environment.GHW_REPO // empty' 2>/dev/null || true)"
-if [ -z "$CURRENT" ] || [ "$CURRENT" = "$SHA" ]; then
-    changes="first deploy of $SHA on this host, or a redeploy — nothing to compare"
+# The list is between commits, whatever the tags: a release's tag is
+# resolved to its commit above, the live one's to CURRENT_SHA.
+DEPLOYED="$TAG$([ "$TAG" = "$SHA" ] || printf ' (%s)' "$SHA")"
+if [ -z "$CURRENT" ] || [ "$CURRENT" = "$TAG" ]; then
+    changes="first deploy of $DEPLOYED on this host, or a redeploy — nothing to compare"
+elif [ -z "$CURRENT_SHA" ]; then
+    changes="commit list unavailable: no commit read off $REPO/fq-dogfood:$CURRENT"
 elif [ -z "$GHW_REPO" ]; then
     changes="commit list unavailable: compose.yml declares no GHW_REPO for the watcher"
-elif subjects="$(changes_since "$CURRENT" "$SHA" "$GHW_REPO")"; then
-    changes="$(printf '%s\n' "$subjects" | render_changes "$CURRENT" "$SHA" "$GHW_REPO")"
+elif subjects="$(changes_since "$CURRENT_SHA" "$SHA" "$GHW_REPO")"; then
+    changes="$(printf '%s\n' "$subjects" | render_changes "$CURRENT_SHA" "$SHA" "$GHW_REPO")"
 else
-    changes="$subjects"$'\n'"https://github.com/$GHW_REPO/compare/$CURRENT...$SHA"
+    changes="$subjects"$'\n'"https://github.com/$GHW_REPO/compare/$CURRENT_SHA...$SHA"
 fi
 printf '\n\033[1;32m════════════════════════════════════════════════════\n'
-printf '  DEPLOYED — factor-q dogfood stack @ %s\n' "$SHA"
-notify "deployed $SHA" "$changes"$'\n\n'"$(docker compose ps --format '{{.Service}} {{.State}} {{.Health}}' 2>/dev/null | tr '\n' ';' | sed 's/;$//;s/;/; /g')"
+printf '  DEPLOYED — factor-q dogfood stack @ %s\n' "$DEPLOYED"
+notify "deployed $DEPLOYED" "$changes"$'\n\n'"$(docker compose ps --format '{{.Service}} {{.State}} {{.Health}}' 2>/dev/null | tr '\n' ';' | sed 's/;$//;s/;/; /g')"
 printf '%s\n' "$changes" | sed 's/^/    /'
 docker compose ps --format '    {{.Service}}\t{{.State}}\t{{.Health}}\t{{.Image}}' 2>/dev/null || true
-printf '    rollback: %s %s   history: docker images %s/fq-dogfood\n' "$DEPLOY_CMD" "${CURRENT:-<sha>}" "$REPO"
+printf '    rollback: %s %s   history: docker images %s/fq-dogfood\n' "$DEPLOY_CMD" "${CURRENT:-<tag>}" "$REPO"
 printf '════════════════════════════════════════════════════\033[0m\n'

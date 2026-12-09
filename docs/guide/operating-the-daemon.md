@@ -244,6 +244,41 @@ projection rebuild on start ends on `SIGTERM`. `SIGKILL` (what `docker stop`
 sends once its grace period runs out) ends them at once, and is safe there
 for the reason above: nothing they have done is committed.
 
+## Deploying a tagged release
+
+A tagged release (`vX.Y.Z`) ships the same two things a merge to `main`
+does. One is a bundle per target on the
+[releases page](https://github.com/bricef/factor-q/releases), which
+`install.sh` installs: `fq`, `fqd`, `fq-cas`, `fq-dashboard`,
+`github-watcher` and `fq-cron`. The other is one container image per
+binary on `ghcr.io/bricef`, tagged with the release's version and its
+commit, and built from the release's own x86_64 bundle
+([#1183](https://github.com/bricef/factor-q/issues/1183)). Every binary
+answers `--version` with `<name> <version> (<commit> <target>)`, so what
+is running can always be named.
+
+On a host that runs the compose stack
+([`ops/dogfood`](../../ops/dogfood/README.md)), a deploy takes a release
+by its tag, with the same drain, checks and rollback as any other build:
+
+```sh
+docker compose run --rm ops deploy v0.1.0    # that release
+docker compose run --rm ops deploy           # the newest build of the channel the instance follows
+```
+
+The deploy pulls the release's images and refuses them unless each binary
+reports the release's version and one clean commit. Then it writes the tag
+to `FQ_TAG` and brings the stack up. Rolling back is a deploy of the tag
+that was live before, a commit or a release alike.
+
+The instance chooses which channel `deploy` with no target, and the hourly
+`deploy --auto`, follow: `FQ_DEPLOY_TRACK` in its `.env`. `main`, the
+default, follows main's newest build (`main-latest`). `release` follows
+the repository's latest published release, as GitHub's API names it, so a
+draft or a pre-release is never deployed by itself. See
+[Following releases instead of main](../../ops/dogfood/README.md#following-releases-instead-of-main)
+for why the choice lives in `.env` and how to switch.
+
 ## Hot-reloading agents: `fq reload`
 
 To pick up edited agent definitions without a restart:
