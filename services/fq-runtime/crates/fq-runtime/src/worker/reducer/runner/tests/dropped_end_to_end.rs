@@ -106,6 +106,14 @@ impl Model {
             ..Self::answering(answer)
         }
     }
+
+    /// Wait until the run is in its held call, failing the test past the
+    /// deadline rather than hanging it.
+    async fn entered(&self) {
+        tokio::time::timeout(DEADLINE, self.entered.notified())
+            .await
+            .expect("the run never reached its model call");
+    }
 }
 
 #[async_trait::async_trait]
@@ -116,7 +124,9 @@ impl crate::llm::LlmClient for Model {
     ) -> Result<ChatResponse, crate::llm::LlmError> {
         if self.held {
             self.entered.notify_one();
-            self.release.notified().await;
+            tokio::time::timeout(DEADLINE, self.release.notified())
+                .await
+                .expect("the test never released the held model call");
         }
         match self.answer {
             Answer::Done => Ok(canned("done", 10, 5)),
@@ -744,7 +754,7 @@ async fn a_drop_whose_mark_lands_first_is_archived_with_the_runs_state() {
     let model = Model::held(Answer::Done);
     let id = Uuid::now_v7();
     let (outcome, worker_row) = tokio::join!(run(&runner, &world.agent, &model, id), async {
-        model.entered.notified().await;
+        model.entered().await;
         // Staged: the run is in its model call.
         world.drop_it(id).await;
         let marked = world.finished_worker_row(id).await;
@@ -927,7 +937,7 @@ async fn a_drop_requested_while_the_run_runs_gives_way_to_an_ending_after_it() {
     let id = Uuid::now_v7();
     let runner = world.runner(sink.clone());
     let (outcome, requested_at) = tokio::join!(run(&runner, &world.agent, &model, id), async {
-        model.entered.notified().await;
+        model.entered().await;
         // Staged: the run is in its model call; the drop is requested.
         let drop = a_drop_built_now(world.agent.id(), id);
         let requested_at = drop.envelope.timestamp.timestamp_millis();
@@ -1065,7 +1075,7 @@ async fn a_live_drops_lost_response_reaches_the_stream_once_before_its_archive()
     let id = Uuid::now_v7();
     world.start_acks();
     let (outcome, ()) = tokio::join!(run(&runner, &world.agent, &model, id), async {
-        model.entered.notified().await;
+        model.entered().await;
         // Staged: the run is in its model call.
         world.drop_it(id).await;
         world.finished_worker_row(id).await;

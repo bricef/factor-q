@@ -330,10 +330,31 @@ async fn a_kept_response_too_large_for_the_broker_goes_out_without_its_parts() {
     );
 }
 
+/// How long a held call, or the test waiting on it, waits before it fails
+/// the test rather than hanging it.
+const DEADLINE: Duration = Duration::from_secs(20);
+
 /// A model whose one call waits until the test lets it answer.
 struct HeldCall {
     entered: Notify,
     release: Notify,
+}
+
+impl HeldCall {
+    fn new() -> Self {
+        Self {
+            entered: Notify::new(),
+            release: Notify::new(),
+        }
+    }
+
+    /// Wait until the run is in the held call, failing the test past the
+    /// deadline.
+    async fn entered(&self) {
+        tokio::time::timeout(DEADLINE, self.entered.notified())
+            .await
+            .expect("the run never reached its model call");
+    }
 }
 
 #[async_trait::async_trait]
@@ -343,7 +364,9 @@ impl crate::llm::LlmClient for HeldCall {
         _request: crate::llm::ChatRequest,
     ) -> Result<ChatResponse, crate::llm::LlmError> {
         self.entered.notify_one();
-        self.release.notified().await;
+        tokio::time::timeout(DEADLINE, self.release.notified())
+            .await
+            .expect("the test never released the held model call");
         Ok(canned("done", BILLED.0, BILLED.1))
     }
 }
@@ -356,10 +379,7 @@ impl crate::llm::LlmClient for HeldCall {
 #[tokio::test]
 async fn a_run_the_runner_is_driving_is_not_ready_to_hand_off() {
     let world = a_world().await;
-    let model = HeldCall {
-        entered: Notify::new(),
-        release: Notify::new(),
-    };
+    let model = HeldCall::new();
     let run = world.runner.run(
         &world.agent,
         &model,
@@ -368,7 +388,7 @@ async fn a_run_the_runner_is_driving_is_not_ready_to_hand_off() {
         json!("go"),
     );
     let during = async {
-        model.entered.notified().await;
+        model.entered().await;
         the_drop_is_folded(&world).await;
         let before = world.sink.events().len();
         let answer = world.runner.before_hand_off(world.invocation_id()).await;
