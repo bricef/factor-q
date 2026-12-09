@@ -1043,7 +1043,11 @@ build-release target:
 # the Go adapters keep per-adapter target dirs.
 bundle_bins := ".:fq .:fqd .:fq-cas .:fq-dashboard adapters/github-watcher:github-watcher adapters/fq-cron:fq-cron"
 
-# Run `build-release`, `build-watcher` and `build-cron` for the target first.
+# Run `build-release`, `build-watcher` and `build-cron` for the target first,
+# on a machine that can run it: each binary must answer --version with
+# "<name> <version> (<HEAD> <target>)", no -dirty, or nothing is packaged.
+# Inside a .claude/worktrees/ checkout the Go adapters report the main
+# checkout's commit (Go's -buildvcs), so package from a plain checkout.
 # Package the built binaries into a single bundle in dist/ (.tar.gz + .sha256).
 package target:
     bash scripts/package.sh {{target}} {{bundle_bins}}

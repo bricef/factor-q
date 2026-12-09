@@ -11,7 +11,9 @@ fake release over a `file://` base: a bundle of stub executables, so
 what is pinned is what install.sh does with a bundle, not how one is
 built. A stub `uname` on PATH makes every run x86_64 Linux, so the
 target is the same on any machine. No network: FQ_VERSION is always set,
-so install.sh never asks GitHub for the latest release.
+so install.sh never asks GitHub for the latest release. PackageTest runs a
+copy of scripts/package.sh in a scratch tree with its own commit and stub
+binaries: a binary that does not report this build is never packaged.
 
     just test-release-bundle        (a phase of `just quality`)
 """
@@ -192,7 +194,8 @@ class PackageTest(unittest.TestCase):
         self.binary(self.spec_of("fq-cas"), "Exec format error", status=126)
         status, output, bundle = self.package()
         self.assertNotEqual(status, 0, output)
-        self.assertIn("fq-cas", output)
+        self.assertIn("refusing to package fq-cas", output)
+        self.assertIn("--version failed", output, "the refusal does not say the binary would not run")
         self.assertFalse(bundle.exists(), "a bundle was written")
 
 
