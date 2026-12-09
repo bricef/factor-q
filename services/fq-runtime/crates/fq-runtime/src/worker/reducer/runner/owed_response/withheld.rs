@@ -37,18 +37,28 @@
 //!   with that copy. The resume publishes the same event again and ends the
 //!   run on the refusal the copy records (`Refused::of_kept`), whatever
 //!   limit the broker has come back with. Under a raised limit the whole
-//!   event would now fit, and a resume that published it would go on, with
-//!   an answer, or past a declined sampling request, as if the live run had
-//!   not ended on the refusal. The broker drops the second copy inside its
-//!   duplicate window, and past it the projection, an upsert on
-//!   `event_id`, keeps one row.
+//!   event would now fit, and a resume that published it would act as if
+//!   the live run had not ended on the refusal: after a response it would go
+//!   on with the answer, after a sampling or elicitation call's failure it
+//!   would go on past the declined request, and after an agent turn's
+//!   failure it would reproduce that failure, ending the run on an
+//!   `llm_error` `failed` that carries the message the stream withheld. The
+//!   broker drops the second copy inside its duplicate window, and past it
+//!   the projection, an upsert on `event_id`, keeps one row.
 //! - **The row's copy is not let go** once the stand-in is out. Were it,
 //!   that resume would find nothing owed, replay the call's row, and go on.
 //! - **A stop before the copy is replaced** (the broker refused the whole
-//!   event, and the write failed) leaves the whole event kept and nothing
+//!   event, and the write that keeps the stand-in failed) leaves the whole
+//!   event kept and, because that write comes before the publish, nothing
 //!   withheld on the stream. The resume measures it: too large still, it
-//!   takes this path; small enough now, it goes out whole, and the run goes
-//!   on as the stream then says it may.
+//!   takes this path; small enough now, it goes out whole, as the stream
+//!   then says it may, and the resume does what it does after any kept
+//!   event of its kind. After a response the run goes on with the answer.
+//!   After a sampling or elicitation call's failure the run goes on past the
+//!   declined request. After an agent turn's failure the resume reproduces
+//!   the failure, and the run ends on its `failed`. Were the stand-in
+//!   published before that write, the stream would say the run ended on the
+//!   refusal and then hold the whole event.
 //! - **A whole event that did reach the stream** before a stop, under a
 //!   broker whose limit was lowered before the resume, is measured too
 //!   large; what the resume publishes in its place shares its `event_id`,
