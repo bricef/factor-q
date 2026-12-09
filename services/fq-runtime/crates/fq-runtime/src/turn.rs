@@ -173,13 +173,15 @@ impl TurnFold {
             // renders `" [error]"` from it — precisely the entry the
             // WAL-backed transcript produced and the Turn-backed one
             // lost when the read path flipped. The message is the
-            // content, because on a failed call it is all there is.
+            // content, because on a failed call it is all there is; one
+            // the broker refused whole went out without it, and the
+            // content says why (#1202).
             EventPayload::LlmFailure(p) => Some(base(
                 p.round,
                 None,
                 TurnAction::Assistant {
                     model: p.model.clone(),
-                    content: Some(p.error_message.clone()),
+                    content: Some(p.error_text()),
                     // A failed call produced no turn, so there is no
                     // reasoning to show — absent, not opaque.
                     reasoning: None,
@@ -632,6 +634,7 @@ mod tests {
                 duration_ms: 12,
                 usage: None,
                 origin: Default::default(),
+                error_message_withheld: None,
             }),
         );
 
@@ -728,6 +731,87 @@ mod tests {
             (content.as_deref(), is_error),
             (Some("thinking"), &Some(false)),
             "the whole response folds as it did"
+        );
+    }
+
+    /// A failure the broker refused whole went out without its error
+    /// message (#1202). It folds as every failed call does, an error turn
+    /// with the call's cost, and its content says why the message is not
+    /// there, never an empty one. Built from the wire, as a reader meets it.
+    #[test]
+    fn a_failure_without_its_error_message_folds_to_an_error_turn_saying_why() {
+        let call_id = Uuid::now_v7();
+        let whole = Event::new(
+            AgentId::new("fold-probe").unwrap(),
+            Uuid::now_v7(),
+            EventPayload::LlmFailure(crate::events::LlmFailurePayload {
+                round: 4,
+                call_id,
+                model: "claude-haiku".into(),
+                error_kind: crate::events::LlmErrorKind::EmptyResponse,
+                error_message: "e".repeat(4096),
+                duration_ms: 12,
+                usage: None,
+                origin: Default::default(),
+                error_message_withheld: None,
+            }),
+        )
+        .with_cost(CostMetadata {
+            call_id,
+            model: "claude-haiku".to_string(),
+            input_tokens: 1_000,
+            output_tokens: 0,
+            cache_read_tokens: 0,
+            cache_write_tokens: 0,
+            reasoning_tokens: None,
+            input_cost: 0.01,
+            output_cost: 0.0,
+            total_cost: 0.01,
+            cumulative_invocation_cost: 0.01,
+            cumulative_agent_cost: 0.01,
+            origin: LlmCallOrigin::default(),
+            reported_cost: None,
+            pricing_table: None,
+        });
+        let mut wire = serde_json::to_value(&whole).unwrap();
+        wire["payload"]["payload"]["error_message"] = serde_json::json!("");
+        wire["payload"]["payload"]["error_message_withheld"] =
+            serde_json::json!({"size_bytes": 1_153_433, "limit_bytes": 1_048_576});
+        let withheld = Event::from_wire(&serde_json::to_vec(&wire).unwrap()).unwrap();
+
+        let turn = TurnFold::new()
+            .apply(12, &withheld)
+            .expect("a failed call is a turn");
+        let TurnAction::Assistant {
+            content,
+            is_error,
+            cost_usd,
+            ..
+        } = &turn.action
+        else {
+            panic!("expected an assistant turn");
+        };
+        assert_eq!(
+            (content.as_deref(), is_error, cost_usd),
+            (
+                Some(
+                    "the call's error message is not on the record: its llm.failure of \
+                     1153433 bytes exceeds the broker max_payload of 1048576 bytes"
+                ),
+                &Some(true),
+                &Some(0.01)
+            ),
+            "an error turn saying why, with the call's cost"
+        );
+
+        let turn = TurnFold::new().apply(12, &whole).expect("a turn");
+        let TurnAction::Assistant { content, .. } = &turn.action else {
+            panic!("expected an assistant turn");
+        };
+        assert_eq!(
+            content.as_deref(),
+            Some("e".repeat(4096).as_str()),
+            "the whole failure folds as it did"
         );
     }
 

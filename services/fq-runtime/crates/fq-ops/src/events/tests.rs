@@ -997,6 +997,7 @@ fn llm_failure_subject_schema_and_type_agree() {
         duration_ms: 4_200,
         usage: None,
         origin: LlmCallOrigin::default(),
+        error_message_withheld: None,
     });
     assert_eq!(
         payload.subject("researcher"),
@@ -1026,6 +1027,7 @@ fn llm_failure_omits_usage_when_unknown() {
         duration_ms: 10,
         usage: None,
         origin: LlmCallOrigin::default(),
+        error_message_withheld: None,
     });
     let json = serde_json::to_value(&payload).unwrap();
     assert!(
@@ -1051,6 +1053,7 @@ fn llm_failure_omits_usage_when_unknown() {
             reasoning_tokens: None,
         }),
         origin: LlmCallOrigin::default(),
+        error_message_withheld: None,
     });
     let wire = serde_json::to_string(&priced).unwrap();
     let back: EventPayload = serde_json::from_str(&wire).unwrap();

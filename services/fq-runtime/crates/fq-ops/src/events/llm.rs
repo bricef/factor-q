@@ -603,4 +603,53 @@ pub struct LlmFailurePayload {
     /// What prompted this call (see [`LlmRequestPayload::origin`]).
     #[serde(default)]
     pub origin: LlmCallOrigin,
+    /// Present when the broker refused this event whole for its size and
+    /// it went out without its error message
+    /// ([#1202](https://github.com/bricef/factor-q/issues/1202)):
+    /// `error_message` is then empty and says nothing of what went wrong,
+    /// while the round, model, kind, duration, usage, origin and the
+    /// envelope's cost are the call's own. Absent on every failure that
+    /// went out whole. Read the message through
+    /// [`LlmFailurePayload::error_text`], which says why it is missing.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error_message_withheld: Option<WithheldErrorMessage>,
+}
+
+/// Why an `llm.failure` carries no `error_message`: the whole event was
+/// larger than the broker takes, a provider's long error text say, so it
+/// went out without the message, carrying the call's usage and cost, and
+/// its run ended on a `payload_too_large` `failed`. Nothing of the message
+/// is kept on the stream, rather than a part of it that would say
+/// something other than what the call met. The same two numbers as
+/// [`WithheldParts`], for the other outcome of a call.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WithheldErrorMessage {
+    /// The whole event's size on the wire, its JSON and the header sent
+    /// with it, as the broker measures it.
+    pub size_bytes: u64,
+    /// The broker's `max_payload`.
+    pub limit_bytes: u64,
+}
+
+impl std::fmt::Display for WithheldErrorMessage {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "the call's error message is not on the record: its llm.failure of {} bytes \
+             exceeds the broker max_payload of {} bytes",
+            self.size_bytes, self.limit_bytes
+        )
+    }
+}
+
+impl LlmFailurePayload {
+    /// What the failure says for a reader: its `error_message`, or, when
+    /// that was withheld, why it is not there
+    /// ([`WithheldErrorMessage`]), never an empty message.
+    pub fn error_text(&self) -> String {
+        match self.error_message_withheld {
+            Some(withheld) => withheld.to_string(),
+            None => self.error_message.clone(),
+        }
+    }
 }

@@ -49,6 +49,13 @@
 //! interrupted result. An agent turn's row keeps its `llm.failure` for
 //! good: the turn ends its run, and the reproduction of that ending
 //! publishes it, whatever it finds.
+//!
+//! **One the broker refused for its size.** Either row keeps, in the whole
+//! event's place, the `llm.failure` without its error message that went
+//! out instead, and the run ends on the refusal (issue 1202,
+//! `stand_in.rs`). The message stays in the row's `response`. A resume or
+//! a drop that finds it publishes it again and ends the run on the same
+//! refusal, whatever limit the broker has by then.
 
 use sqlx::Row;
 

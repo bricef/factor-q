@@ -29,10 +29,10 @@
 //!   is marked terminal with the `failed` stored in it, then the `failed`
 //!   is published and the archive handed off, the order every mid-step
 //!   failure takes (`end_mid_step`), so the workspace is reclaimed and
-//!   recovery has nothing to resume. A refused `llm.response`, the one
-//!   event carrying its call's cost, has gone out without its parts by
-//!   then, so the cost reports count the call (issue 1017;
-//!   `owed_response/withheld.rs`).
+//!   recovery has nothing to resume. A refused `llm.response` or
+//!   `llm.failure`, the one event carrying its call's cost, has gone out
+//!   by then without its parts or its error message, so the cost reports
+//!   count the call (issues 1017 and 1202; `owed_response/withheld.rs`).
 //! - **After the run has ended**: the row is terminal, so the refused
 //!   event came after the outcome (`invocation.archived` behind
 //!   `completed` or `failed`). That is not a failure of the invocation,
@@ -75,8 +75,10 @@
 //! replaced by this `payload_too_large` `failed`, and the run ends with its
 //! row finished like any other. The lost failure's path also publishes the
 //! call's stored `llm.failure` first (issue 1108); it measures that event
-//! too, and one the broker would refuse ends the run on this `failed`
-//! instead, as the live run's refused `llm.failure` would have.
+//! too, unless it records the refusal the live run met, and one the broker
+//! would refuse goes out without its error message and ends the run on
+//! this `failed` instead, as the live run's refused `llm.failure` does
+//! (issue 1202).
 //!
 //! The `failed` always fits. It shares nothing with the event refused:
 //! no history, no output, no state. It is a fixed set of short fields —
@@ -143,7 +145,8 @@ use crate::agent::{Agent, AgentId};
 use crate::bus::{BusError, EventSink};
 use crate::dead_letter::{DEAD_LETTER_SUBJECT_KEY, DEAD_LETTER_TRIGGER_ID_KEY};
 use crate::events::{
-    Event, EventKind, FailureDetail, FailureKind, FailurePhase, InvocationTotals, WithheldParts,
+    Event, EventKind, FailureDetail, FailureKind, FailurePhase, InvocationTotals,
+    WithheldErrorMessage, WithheldParts,
 };
 use crate::trigger::Trigger;
 use crate::worker::reducer::types::Reducer;
@@ -209,20 +212,57 @@ impl Refused {
         }
     }
 
-    /// The refusal `event` records, when it is an `llm.response` that went
-    /// out without its parts: the inverse of [`Self::withheld_parts`], the
+    /// What an `llm.failure` this refused goes out saying when it goes out
+    /// without its error message (issue 1202), as
+    /// [`Self::withheld_parts`] says for a response.
+    pub(super) fn withheld_error_message(&self) -> WithheldErrorMessage {
+        WithheldErrorMessage {
+            size_bytes: self.size as u64,
+            limit_bytes: self.limit as u64,
+        }
+    }
+
+    /// The refusal `event` records, when it is a call's outcome that went
+    /// out in the whole event's place, an `llm.response` without its parts
+    /// or an `llm.failure` without its error message: the inverse of
+    /// [`Self::withheld_parts`] and [`Self::withheld_error_message`], the
     /// whole event's size and the limit it passed then, whatever the
     /// broker's limit is now.
     pub(super) fn recorded_on(event: &Event) -> Option<Self> {
-        let crate::events::EventPayload::LlmResponse(response) = &event.payload else {
-            return None;
+        use crate::events::EventPayload;
+        let (event_type, size_bytes, limit_bytes) = match &event.payload {
+            EventPayload::LlmResponse(response) => {
+                let WithheldParts {
+                    size_bytes,
+                    limit_bytes,
+                } = response.parts_withheld?;
+                (EventKind::LlmResponse, size_bytes, limit_bytes)
+            }
+            EventPayload::LlmFailure(failure) => {
+                let WithheldErrorMessage {
+                    size_bytes,
+                    limit_bytes,
+                } = failure.error_message_withheld?;
+                (EventKind::LlmFailure, size_bytes, limit_bytes)
+            }
+            _ => return None,
         };
-        let withheld = response.parts_withheld?;
         Some(Self {
-            event_type: EventKind::LlmResponse,
-            size: withheld.size_bytes as usize,
-            limit: withheld.limit_bytes as usize,
+            event_type,
+            size: size_bytes as usize,
+            limit: limit_bytes as usize,
         })
+    }
+
+    /// The refusal the call's outcome a row keeps meets on resume, or on a
+    /// drop: the one it records, when it went out in place of a refused
+    /// whole event ([`Self::recorded_on`]), which decides whatever the
+    /// broker's limit is now; else `sink`'s answer to it now, its JSON
+    /// being `body_len` bytes ([`Self::measure`]). The live run met that
+    /// refusal and published what the stream holds for the call, so a
+    /// resume under a raised limit must not go on as if it had not.
+    pub(super) fn of_kept(sink: &dyn EventSink, event: &Event, body_len: usize) -> Option<Self> {
+        Self::recorded_on(event).or_else(|| Self::measure(sink, event, body_len))
     }
 
     /// What the run returns once its `failed` is out.

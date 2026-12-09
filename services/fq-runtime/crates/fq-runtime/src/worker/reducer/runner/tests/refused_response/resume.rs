@@ -189,6 +189,98 @@ async fn a_fault_at_the_resumes_publish_leaves_the_run_in_flight_with_its_copy()
     assert_the_cost_reports_count_the_call_once(&world, &events).await;
 }
 
+/// The row keeps the response without its parts before that event goes
+/// out. Here the write that keeps it fails, as it does when the daemon
+/// stops first: nothing goes out in the whole response's place, the row
+/// still keeps the whole response, and the run is left in flight, with
+/// nothing on the stream saying the parts were withheld. So a resume under
+/// a broker that now takes the whole event publishes it whole and goes on
+/// with the answer, here to completion. Had the event without its parts
+/// gone out before the write, the stream would say the answer is not on
+/// the record and then hold it, and the run would go on past the refusal
+/// the stream recorded (the review of PR 1214).
+#[tokio::test]
+async fn a_stop_at_the_rows_keep_publishes_nothing_in_the_responses_place() {
+    let world = a_limited_world().await;
+    let db = world.worker_db().await;
+    sqlx::query(
+        "CREATE TRIGGER the_daemon_stops \
+         BEFORE UPDATE OF response_event ON llm_dispatch \
+         WHEN OLD.response_event IS NOT NULL AND NEW.response_event IS NOT NULL \
+         BEGIN SELECT RAISE(ABORT, 'the daemon stopped'); END",
+    )
+    .execute(&db)
+    .await
+    .unwrap();
+    let outcome = world.run_with(&model()).await;
+    sqlx::query("DROP TRIGGER the_daemon_stops")
+        .execute(&db)
+        .await
+        .unwrap();
+    db.close().await;
+    assert!(
+        matches!(outcome, Err(ExecutorError::WorkerStore(_))),
+        "the stop at the row's keep: {}",
+        short(&outcome)
+    );
+    let events = world.sink.events();
+    assert_eq!(
+        kinds(&events),
+        ["triggered", "llm_request", "llm_dispatched"],
+        "nothing went out in the whole response's place"
+    );
+    let whole = the_whole_response(&world);
+    let invocation_id = world.invocation_id();
+    let kept = world
+        .store
+        .unpublished_llm_responses(&invocation_id.to_string())
+        .await
+        .unwrap();
+    let [(_, stored)] = &kept[..] else {
+        panic!("the row keeps a copy: {}", kept.len());
+    };
+    assert_same_event(
+        &Event::from_wire(stored.as_bytes()).unwrap(),
+        &whole,
+        "the row still keeps the whole response",
+    );
+    assert_eq!(
+        world
+            .store
+            .find_in_flight_invocations()
+            .await
+            .unwrap()
+            .len(),
+        1,
+        "the run is left in flight"
+    );
+
+    world.sink.set_max_payload(16 * 1024 * 1024);
+    let from = events.len();
+    let resumed = world
+        .runner
+        .resume(&world.agent, &FixtureClient::new(), invocation_id)
+        .await;
+    assert!(
+        matches!(resumed, Ok(InvocationOutcome::Completed { .. })),
+        "the resume goes on with the answer: {}",
+        short(&resumed)
+    );
+    let events = world.sink.events();
+    assert_eq!(
+        events[from].payload.event_type(),
+        "llm_response",
+        "the resume opens on the call's response: {:?}",
+        kinds(&events[from..])
+    );
+    assert_same_event(
+        &events[from],
+        &whole,
+        "the whole response goes out, as nothing on the stream said otherwise",
+    );
+    assert_the_cost_reports_count_the_call_once(&world, &events).await;
+}
+
 /// A broker that refuses an `llm.response` without its parts for its size,
 /// once armed, as one with a limit of a few hundred bytes would, and hands
 /// everything else to the recording sink, whose own limit applies.

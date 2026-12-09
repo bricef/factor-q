@@ -293,6 +293,19 @@ publish it and go on with an answer the stream says it does not
 hold, and so would one that found nothing owed because the row had
 let its copy go.
 
+An `llm.failure` the broker refuses for its size, a provider's long
+error text say, goes the same way, by the same code: it goes out
+without its error message, with the same `event_id`, carrying the
+call's usage and cost, and the run ends on the refusal
+([#1202](https://github.com/bricef/factor-q/issues/1202)). The row,
+an agent turn's or a sampling or elicitation call's, keeps that
+event in the whole one's place before it goes out, and keeps it
+after; the message stays in the row's `response`. A resume, or an
+operator's drop, that finds it publishes it again and ends the run
+on the refusal it records, under any limit, rather than reproduce
+the failure from the whole message, or go on past a declined
+sampling request, as if the live run had not ended there.
+
 ### 4.3 Reducer state
 
 Between any two `step` calls, the reducer's state blob is

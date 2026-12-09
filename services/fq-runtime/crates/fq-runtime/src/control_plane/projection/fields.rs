@@ -82,12 +82,14 @@ pub(super) fn extract_fields(event: &Event) -> Fields {
         // `llm_response`. `total_cost` comes from the envelope and is
         // NULL unless the provider's usage was recoverable: a zeroed
         // cost here would be exempted from the retention sweep and
-        // kept forever as a fake cost record.
+        // kept forever as a fake cost record. A failure the broker
+        // refused whole went out without its message, and the column
+        // says why (#1202).
         EventPayload::LlmFailure(p) => {
             let mut f = Fields {
                 model: Some(p.model.clone()),
                 error_kind: Some(serialized_name(p.error_kind)),
-                error_message: Some(p.error_message.clone()),
+                error_message: Some(p.error_text()),
                 duration_ms: Some(p.duration_ms as i64),
                 total_cost: event.envelope.cost.as_ref().map(|c| c.total_cost),
                 pricing_table: event

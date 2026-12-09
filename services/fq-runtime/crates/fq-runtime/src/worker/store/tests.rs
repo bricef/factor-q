@@ -1367,6 +1367,7 @@ async fn v12_to_v13_migration_opens_and_a_failed_calls_row_keeps_its_llm_failure
             duration_ms: 12,
             usage: None,
             origin: Default::default(),
+            error_message_withheld: None,
         }),
     );
     let (inv, req) = ("inv-v13", "req-v13");

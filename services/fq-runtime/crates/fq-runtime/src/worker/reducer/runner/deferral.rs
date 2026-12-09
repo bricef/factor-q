@@ -145,12 +145,15 @@ impl<R: Reducer + Send + Sync> ReducerRunner<R> {
     /// Publish the `llm.failure` the failed call's `row` keeps, the very
     /// event, when it is one this build can publish as that call's
     /// ([`Self::stored_llm_failure`]); nothing when it keeps none. One the
-    /// broker would refuse for its size ends the run on the refusal's
-    /// `failed`, carrying `totals`, as a live run's does (#828), rather
-    /// than leave it in flight for every start to refuse, and returns the
-    /// refusal once that is out. A resume reproducing a lost failure
-    /// publishes it so, and so does an operator's drop of the run, found by
-    /// the same rule (`runner/before_drop.rs`, issue 1169).
+    /// broker would refuse for its size, or that went out live without its
+    /// error message and records that refusal, goes out without its error
+    /// message, carrying the call's cost (issue 1202, `withheld.rs`), and
+    /// ends the run on the refusal's `failed`, carrying `totals`, as a live
+    /// run's does (#828), rather than leave it in flight for every start to
+    /// refuse, and returns the refusal once that is out. A resume
+    /// reproducing a lost failure publishes it so, and so does an
+    /// operator's drop of the run, found by the same rule
+    /// (`runner/before_drop.rs`, issue 1169).
     pub(super) async fn publish_kept_failure(
         &self,
         cursor: &mut Option<Uuid>,
@@ -163,7 +166,8 @@ impl<R: Reducer + Send + Sync> ReducerRunner<R> {
         else {
             return Ok(());
         };
-        if let Some(refused) = Refused::measure(&*self.config.sink, &failure, encoded_len) {
+        if let Some(refused) = Refused::of_kept(&*self.config.sink, &failure, encoded_len) {
+            *cursor = self.publish_stand_in(&failure, &refused).await?.or(*cursor);
             let failed = refused.failed_event(agent_id, invocation_id, totals);
             self.fail_mid_step(cursor, agent_id, failed).await?;
             return Err(refused.failure());

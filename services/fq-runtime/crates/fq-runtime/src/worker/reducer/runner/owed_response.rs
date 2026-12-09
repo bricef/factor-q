@@ -49,7 +49,8 @@ impl<R: Reducer + Send + Sync> ReducerRunner<R> {
     /// write; publish the event; then let the row's copy go. A fault at the
     /// publish, or a stop before the last write, leaves the copy for the
     /// resume to publish. An event the broker refuses for its size goes out
-    /// less its parts, and the row keeps the whole one (`withheld.rs`).
+    /// less its parts, and the row keeps that in the whole one's place
+    /// (`withheld.rs`).
     pub(super) async fn close_and_publish_response(
         &self,
         cursor: &mut Option<Uuid>,
@@ -75,7 +76,7 @@ impl<R: Reducer + Send + Sync> ReducerRunner<R> {
             )
             .await
             .map_err(map_store_err)?;
-        self.publish_response(cursor, event).await?;
+        self.publish_outcome(cursor, event).await?;
         self.config
             .store
             .mark_llm_response_published(invocation_id, request_id)
@@ -91,13 +92,13 @@ impl<R: Reducer + Send + Sync> ReducerRunner<R> {
     /// a reproduced failure's `failed` chains on from its `llm.failure`;
     /// `None` when nothing was owed, and the resumed chain starts fresh.
     ///
-    /// Each is measured first, unless it went out without its parts live,
-    /// when the refusal it records decides. One refused for its size goes
-    /// out less its parts, with the call's cost, and the run ends on the
-    /// refusal's `failed`, with the totals its rows record (`llms`,
-    /// `tools`), as the live run ended (#828, issue 1017), rather than go on
-    /// or be left in flight for every start to refuse again
-    /// (`withheld.rs`).
+    /// Each is measured first, unless a stand-in went out in its place
+    /// live, when the refusal it records decides. One refused for its size
+    /// goes out less its parts, or less its error message, with the call's
+    /// cost, and the run ends on the refusal's `failed`, with the totals its
+    /// rows record (`llms`, `tools`), as the live run ended (#828, issues
+    /// 1017 and 1202), rather than go on or be left in flight for every
+    /// start to refuse again (`withheld.rs`).
     pub(super) async fn publish_owed(
         &self,
         agent_id: &AgentId,
@@ -150,15 +151,8 @@ impl<R: Reducer + Send + Sync> ReducerRunner<R> {
                     continue;
                 }
             };
-            // A copy that went out without its parts records the refusal the
-            // live run met, which decides whatever the broker's limit is now.
-            let refused = Refused::recorded_on(&event)
-                .or_else(|| Refused::measure(&*self.config.sink, &event, stored.len()));
-            if let Some(refused) = refused {
-                cursor = self
-                    .publish_without_parts(&event, &refused)
-                    .await?
-                    .or(cursor);
+            if let Some(refused) = Refused::of_kept(&*self.config.sink, &event, stored.len()) {
+                cursor = self.publish_stand_in(&event, &refused).await?.or(cursor);
                 let totals = totals_of_wal_rows(llms, tools);
                 let failed = refused.failed_event(agent_id, invocation_id, totals);
                 self.fail_mid_step(&mut cursor, agent_id, failed).await?;
@@ -271,7 +265,9 @@ fn owed_event(
     }
 }
 
-// A response too large for the broker goes out less its parts (issue 1017).
+// A call's outcome too large for the broker goes out without what made it
+// so: a response without its parts, a failure without its error message
+// (issues 1017 and 1202).
 mod withheld;
 
 #[cfg(test)]

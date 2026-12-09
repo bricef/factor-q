@@ -170,9 +170,13 @@ fn event_summary(event: &Event) -> String {
                 .as_ref()
                 .map(|c| format!(" cost=${:.6}", c.total_cost))
                 .unwrap_or_default();
+            // One the broker refused whole went out without its message
+            // (#1202): the line says why, never an empty message.
             format!(
                 "llm.failure {:?} model={} {}{cost_suffix}",
-                p.error_kind, p.model, p.error_message
+                p.error_kind,
+                p.model,
+                p.error_text()
             )
         }
         EventPayload::ToolCall(p) => format!("tool.call {}", p.tool_name),
@@ -618,6 +622,47 @@ mod tests {
             })),
             "llm.response tokens=10000/2000 stop=EndTurn parts withheld: the event was \
              1153433 bytes, over the broker max_payload of 1048576"
+        );
+    }
+
+    /// An `llm.failure` the broker refused whole went out without its error
+    /// message (#1202). Its line says why the message is not there, with the
+    /// whole event's size and the broker's limit, never an empty message; a
+    /// failure that went out whole reads as it always did. Built from the
+    /// wire, as the tail meets it.
+    #[test]
+    fn a_failure_without_its_error_message_says_why() {
+        use fq_ops::events::{LlmErrorKind, LlmFailurePayload};
+
+        let whole = fq_ops::events::Event::system(
+            uuid::Uuid::now_v7(),
+            EventPayload::LlmFailure(LlmFailurePayload {
+                round: 1,
+                call_id: uuid::Uuid::now_v7(),
+                model: "claude-haiku".to_string(),
+                error_kind: LlmErrorKind::RequestFailed,
+                error_message: "request failed: upstream said no".to_string(),
+                duration_ms: 12,
+                usage: None,
+                origin: Default::default(),
+                error_message_withheld: None,
+            }),
+        );
+        assert_eq!(
+            event_summary(&whole),
+            "llm.failure RequestFailed model=claude-haiku request failed: upstream said no"
+        );
+        let mut wire = serde_json::to_value(&whole).unwrap();
+        wire["payload"]["payload"]["error_message"] = serde_json::json!("");
+        wire["payload"]["payload"]["error_message_withheld"] =
+            serde_json::json!({"size_bytes": 1_153_433, "limit_bytes": 1_048_576});
+        let withheld =
+            fq_ops::events::Event::from_wire(&serde_json::to_vec(&wire).unwrap()).unwrap();
+        assert_eq!(
+            event_summary(&withheld),
+            "llm.failure RequestFailed model=claude-haiku the call's error message is not on \
+             the record: its llm.failure of 1153433 bytes exceeds the broker max_payload of \
+             1048576 bytes"
         );
     }
 
