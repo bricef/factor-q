@@ -1655,6 +1655,50 @@ async fn failed_event_error_message_is_projected_and_returned() {
     assert_eq!(rows[0].error_message.as_deref(), Some("blew the budget"));
 }
 
+/// An `llm.failure` the broker refused whole went out without its error
+/// message (#1202). Its row's `error_message` says why the message is not
+/// there, never an empty one, and its cost is projected as any billed
+/// failure's is. Built from the wire, as the consumer meets it.
+#[tokio::test]
+async fn a_failure_without_its_error_message_projects_why_and_its_cost() {
+    let (store, _dir) = open_store().await;
+    let invocation_id = Uuid::now_v7();
+    let mut wire =
+        serde_json::to_value(sample_llm_failure("alpha", invocation_id, Some(0.01))).unwrap();
+    wire["payload"]["payload"]["error_message"] = serde_json::json!("");
+    wire["payload"]["payload"]["error_message_withheld"] =
+        serde_json::json!({"size_bytes": 1_153_433, "limit_bytes": 1_048_576});
+    let withheld = Event::from_wire(&serde_json::to_vec(&wire).unwrap()).unwrap();
+    store.insert_event(&withheld, None).await.unwrap();
+
+    let rows = store
+        .query_events(&EventFilter::default(), 10)
+        .await
+        .unwrap();
+    assert_eq!(
+        (
+            rows[0].error_kind.as_deref(),
+            rows[0].error_message.as_deref()
+        ),
+        (
+            Some("empty_response"),
+            Some(
+                "the call's error message is not on the record: its llm.failure of 1153433 \
+                 bytes exceeds the broker max_payload of 1048576 bytes"
+            )
+        )
+    );
+    let run = store
+        .cost_of_invocation(&invocation_id.to_string())
+        .await
+        .unwrap()
+        .expect("the call's cost is on record");
+    assert!(
+        (run.total_cost - 0.01).abs() < 1e-12 && run.event_count == 1,
+        "{run:?}"
+    );
+}
+
 #[tokio::test]
 async fn read_only_open_fails_if_missing() {
     let dir = tempdir().unwrap();

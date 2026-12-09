@@ -585,10 +585,11 @@ async fn a_row_without_the_calls_own_failure_publishes_none() {
 
 /// A provider error whose text is longer than the broker takes. The stop
 /// fell at the call's `llm.dispatched`, so the live run never measured its
-/// `llm.failure`; the resume does, before it publishes it, and ends the
-/// run on the refusal's `failed`, as the live run would have (#828),
-/// instead of returning the refusal and leaving the run in flight for
-/// every start to refuse again. That `failed` carries the run's totals.
+/// `llm.failure`; the resume does, before it publishes it, publishes it
+/// without its error message in its place (issue 1202), and ends the run on
+/// the refusal's `failed`, as the live run would have (#828), instead of
+/// returning the refusal and leaving the run in flight for every start to
+/// refuse again. That `failed` carries the run's totals.
 #[tokio::test]
 async fn a_reproduced_failure_too_large_for_the_broker_ends_the_run_on_the_refusal() {
     const LIMIT: usize = 64 * 1024;
@@ -603,6 +604,25 @@ async fn a_reproduced_failure_too_large_for_the_broker_ends_the_run_on_the_refus
         matches!(outcome, Err(ExecutorError::Bus(_))),
         "the stop: {outcome:?}"
     );
+    // The whole event, as the failed call's row keeps it: it never reached
+    // the broker.
+    let invocation_id = world.invocation_id().to_string();
+    let rows = world
+        .store
+        .list_llm_dispatches_for_invocation(&invocation_id)
+        .await
+        .unwrap();
+    let failed_call = rows
+        .iter()
+        .find(|row| row.is_error == Some(true))
+        .expect("the failed call's row");
+    let kept = world
+        .store
+        .llm_failure_event(&invocation_id, &failed_call.request_id)
+        .await
+        .unwrap()
+        .expect("the failed call's row keeps its llm.failure");
+    let whole = Event::from_wire(kept.as_bytes()).unwrap();
     let from = world.sink.events().len();
     let resumed = world.resume().await;
     let left = world.left(resumed, from).await;
@@ -624,10 +644,17 @@ async fn a_reproduced_failure_too_large_for_the_broker_ends_the_run_on_the_refus
         .collect();
     assert_eq!(
         kinds,
-        ["failed", "invocation_archived"],
+        ["llm_failure", "failed", "invocation_archived"],
         "the resume's events"
     );
-    let EventPayload::Failed(failed) = &left.resume_events[0].payload else {
+    let in_its_place =
+        super::refused_failure::copies_in_its_place(&left.resume_events, &whole, LIMIT as u64);
+    assert_eq!(
+        left.resume_events[1].envelope.parent_event_id,
+        Some(in_its_place[0].envelope.event_id),
+        "the failed chains on from what went out in the failure's place"
+    );
+    let EventPayload::Failed(failed) = &left.resume_events[1].payload else {
         unreachable!()
     };
     assert!(

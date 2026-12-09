@@ -66,6 +66,11 @@ mod dropped_kept;
 // without its parts, carrying its cost, before the run ends (issue 1017).
 mod refused_response;
 
+// A failed call's `llm.failure` too large for the broker: it goes out
+// without its error message, carrying its cost, before the run ends (issue
+// 1202).
+mod refused_failure;
+
 /// Issue #9 precedence, checked at the boundary the runner uses to
 /// fill `AgentConfig.max_iterations`: per-agent override (if the
 /// definition sets one) wins; otherwise the daemon config default
