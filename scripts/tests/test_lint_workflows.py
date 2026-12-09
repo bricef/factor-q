@@ -2,10 +2,13 @@
 
 The gate runs zizmor over `.github/` and fails on three of its audits:
 `unpinned-uses` (an action or reusable workflow named by a tag or a
-branch, not a full commit SHA), `excessive-permissions` (a write grant
-every job of a workflow inherits) and `cache-poisoning` (a release that
-builds from a cache). Those are the three #1190 cleared; nothing stopped
-them coming back. Every other zizmor finding is left alone here.
+branch, not a full commit SHA), `excessive-permissions` (here: a
+workflow-level write two jobs inherit) and `cache-poisoning` (a release
+that builds from a cache). It adds one check of its own, `cached-release`:
+`actions/cache` or `actions/cache/restore` in a workflow a tag push runs,
+which zizmor does not report for a restore-only step. Those are what
+#1190 cleared; nothing stopped them coming back. Every other zizmor
+finding is left alone here.
 
 Each test writes a small `.github/` tree and runs the gate on it. A tree
 with nothing wrong must pass, and a tree with one thing wrong must fail
@@ -172,7 +175,7 @@ class LintWorkflowsTest(unittest.TestCase):
     def test_a_workflow_no_tag_runs_may_cache(self):
         output = self.assert_passes({
             ".github/workflows/ci.yml": self.release_with(
-                f"actions/cache@{SHA} # v4.3.0", on="on:\n  push:\n    branches: [main]  # no tags\n"),
+                f"actions/cache@{SHA} # v4.3.0", on="on:\n  push:\n    branches: [main]  # never tags: [v*]\n"),
         })
         self.assertNotIn("cached-release", output)
 

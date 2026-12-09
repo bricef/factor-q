@@ -748,10 +748,14 @@ install-zizmor:
     "{{zizmor_bin}}" --version
 
 # zizmor over .github/, failing on its unpinned-uses, excessive-permissions
-# and cache-poisoning audits — the three findings #1184 and #1190 cleared,
-# which nothing else kept cleared. Its other audits are not gated here
-# (scripts/lint-workflows.py says why and how it runs zizmor).
-# Fail on an unpinned action, a workflow-wide write grant or a cached release.
+# and cache-poisoning audits — the findings #1184 and #1190 cleared, which
+# nothing else kept cleared — plus the script's own check for
+# actions/cache(/restore) in a workflow a tag push runs, which zizmor misses.
+# excessive-permissions catches a workflow-level write two or more jobs
+# inherit and a job's own `write-all`, not a job's named write nor a
+# single-job workflow's grant (scripts/lint-workflows.py says exactly what
+# each catches, and why its other audits are not gated).
+# Fail on an unpinned action, an inherited write grant or a cached release.
 lint-workflows: install-zizmor
     FQ_ZIZMOR="{{zizmor_bin}}" python3 scripts/lint-workflows.py
 
