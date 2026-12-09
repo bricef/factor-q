@@ -93,7 +93,7 @@ services:
     logging: *logging
 
   fqd:
-    image: ${FQ_IMAGE_REPO:-ghcr.io/bricef}/fq-dogfood:${FQ_TAG:?set FQ_TAG in .env to the twelve-hex commit to run}
+    image: ${FQ_IMAGE_REPO:-ghcr.io/bricef}/fq-dogfood:${FQ_TAG:?set FQ_TAG in .env to the twelve-hex commit or the release tag to run}
     restart: unless-stopped
     depends_on:
       nats:
@@ -151,7 +151,7 @@ services:
     logging: *logging
 
   github-watcher:
-    image: ${FQ_IMAGE_REPO:-ghcr.io/bricef}/github-watcher:${FQ_TAG:?set FQ_TAG in .env to the twelve-hex commit to run}
+    image: ${FQ_IMAGE_REPO:-ghcr.io/bricef}/github-watcher:${FQ_TAG:?set FQ_TAG in .env to the twelve-hex commit or the release tag to run}
     restart: unless-stopped
     depends_on:
       nats:
@@ -184,7 +184,7 @@ services:
     logging: *logging
 
   fq-cron:
-    image: ${FQ_IMAGE_REPO:-ghcr.io/bricef}/fq-cron:${FQ_TAG:?set FQ_TAG in .env to the twelve-hex commit to run}
+    image: ${FQ_IMAGE_REPO:-ghcr.io/bricef}/fq-cron:${FQ_TAG:?set FQ_TAG in .env to the twelve-hex commit or the release tag to run}
     restart: unless-stopped
     depends_on:
       nats:
@@ -204,7 +204,7 @@ services:
     logging: *logging
 
   fq-dashboard:
-    image: ${FQ_IMAGE_REPO:-ghcr.io/bricef}/fq-dashboard:${FQ_TAG:?set FQ_TAG in .env to the twelve-hex commit to run}
+    image: ${FQ_IMAGE_REPO:-ghcr.io/bricef}/fq-dashboard:${FQ_TAG:?set FQ_TAG in .env to the twelve-hex commit or the release tag to run}
     restart: unless-stopped
     depends_on:
       fqd:
@@ -269,7 +269,7 @@ services:
     # resolves. Runs as the deploy user with the docker group, the
     # posture the host crontab had; bootstrap.sh writes the four values.
     # The deploy never stops this service; `up` recreates it last.
-    image: ${FQ_IMAGE_REPO:-ghcr.io/bricef}/fq-ops:${FQ_TAG:?set FQ_TAG in .env to the twelve-hex commit to run}
+    image: ${FQ_IMAGE_REPO:-ghcr.io/bricef}/fq-ops:${FQ_TAG:?set FQ_TAG in .env to the twelve-hex commit or the release tag to run}
     restart: unless-stopped
     # supercronic waits on its jobs; a tiny init reaps anything a killed
     # job leaves behind.

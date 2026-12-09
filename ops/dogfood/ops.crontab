@@ -8,9 +8,12 @@
 # .env and override the host does; -T because there is no terminal, and
 # --no-deps because the stack is already up.
 #
-# Continuous delivery is `deploy --auto`, hourly: it pulls main-latest,
-# does nothing when that build is live, defers while an invocation is in
-# flight, and rolls back by itself when a build does not come up. Hourly
+# Continuous delivery is `deploy --auto`, hourly: it pulls main-latest, or
+# the latest release when .env says FQ_DEPLOY_TRACK=release (the choice
+# lives there, not here: this file ships in the ops image, so a choice
+# made here would change with every build deployed), does nothing when
+# that build is live, defers while an invocation is in flight, and rolls
+# back by itself when a build does not come up. Hourly
 # rather than per-merge because the fleet merges its own PRs; with the
 # idle check, a merge lands on the next quiet hour. Every job exits 0
 # quietly when there is nothing to do, so a line in `docker compose logs

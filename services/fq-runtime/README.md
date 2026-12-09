@@ -279,7 +279,9 @@ already holds another commit: a release tag is never moved, though a
 re-run of the same release may push it again. When the tagged commit was a merge to `main`, its commit
 tag was pushed by `main-artifacts.yml` first; the release pushes it again.
 Both builds come from that commit and lockfile, so either is that
-commit's build.
+commit's build. A host deploys a release by its tag
+(`ops/dogfood/deploy.sh v0.1.0`), and can follow releases rather than
+`main` ([ops/dogfood README](../../ops/dogfood/README.md#following-releases-instead-of-main)).
 
 Pulling needs a registry login with `read:packages` if the packages are
 private (`docker login ghcr.io`); the first publish of a package under a

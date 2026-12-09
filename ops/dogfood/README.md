@@ -13,18 +13,24 @@ the previous, launcher-based shape was
   toolchain), `github-watcher`, `fq-cron`, `fq-dashboard` — tagged with
   the twelve-hex commit the binary inside reports, plus a moving
   `main-latest` ([runtime README](../../services/fq-runtime/README.md#published-images)).
-  The dogfood host never compiles.
+  A tagged release publishes the same images under its tag (`v0.1.0`)
+  and its commit. The dogfood host never compiles.
 - **The registry is the deploy history; a deploy is a tag bump.**
   [deploy.sh](deploy.sh) pulls the target tag, proves every image's
-  binary reports it (`--version`, no `-dirty`), stops the scheduler then
+  binary reports its commit (`--version`, no `-dirty`) and, for a
+  release, its version, stops the scheduler then
   the daemon (SIGTERM is the drain, ADR-0027; compose's grace period is
   the deadline), writes `FQ_TAG` in `.env`, brings the stack up with
   `docker compose up -d`, waits for the daemon's `Runtime ready`, and
   confirms on the *running containers* that all four run the target
-  image. Exit 0 means you are on the target commit.
-- **Rollback is the same command with an older sha** — local if the
-  images are still on the host, a pull otherwise. The registry keeps
-  every commit tag.
+  image. Exit 0 means you are on the target build.
+- **Rollback is the same command with an older tag** — a sha or a
+  release, local if the images are still on the host, a pull otherwise.
+  The registry keeps every tag.
+- **The instance follows `main` or releases.** `deploy` with no target,
+  and the hourly `deploy --auto`, take main's newest build, or the latest
+  published release when `.env` says `FQ_DEPLOY_TRACK=release`
+  ([Following releases instead of main](#following-releases-instead-of-main)).
 - **The instance is one volume.** Everything the daemon persists —
   config, agents, the edge identity, the stores, workspaces, build caches
   — lives in the named volume `fq-dogfood_fq-data` at
@@ -264,9 +270,10 @@ to the stack.
 
 ```sh
 cd ~/fq-dogfood
-docker compose run --rm ops deploy               # upgrade to the newest main build (the images' main-latest)
+docker compose run --rm ops deploy               # upgrade to the newest build of the channel FQ_DEPLOY_TRACK names (main by default: the images' main-latest)
 docker compose run --rm ops deploy --force       # redeploy/restart the same build (a .env, fqd.toml or secrets change)
 docker compose run --rm ops deploy 1a2b3c4d5e6f  # roll back / pin (a unique prefix is fine for images already on the host)
+docker compose run --rm ops deploy v0.1.0        # run a tagged release, by its tag
 docker compose logs -f ops                       # hygiene, the nightly backup, and one "job succeeded/failed" line per deploy run
 tail -f logs/deploy.log                          # what the hourly deploy --auto did: deferrals, deploys, rollbacks
 cd ~/fq-dogfood && docker compose ps            # every service, its state and health (each image probes itself)
@@ -520,10 +527,10 @@ the details.
 The `ops` service runs `deploy --auto` hourly from the image's crontab
 ([`ops.crontab`](ops.crontab)), as a one-shot sibling container that
 the deploy's own `compose up` cannot kill. It is the same deploy as by
-hand — pull `main-latest`, resolve it to a commit, prove every image
-reports it, lay the build's `compose.yml` and `infra/` over the
-instance's, drain, up, verify — with three differences for running
-unattended:
+hand — pull `main-latest` (or resolve the latest release, on the
+release track), resolve it to a commit, prove every image reports it,
+lay the build's `compose.yml` and `infra/` over the instance's, drain,
+up, verify — with three differences for running unattended:
 
 - **Quiet when there is nothing to do.** One timestamped line in
   `logs/deploy.log` per run; the narration starts only when a deploy
@@ -583,6 +590,68 @@ and a rollback is not delivery, it is roulette. The cadence is hourly
 rather than per-merge because the fleet merges its own PRs. A deploy by
 hand (`docker compose run --rm ops deploy`) still works at any time; the
 two share a lock.
+
+### Following releases instead of main
+
+By default the instance follows `main`: `deploy` with no target, and the
+hourly `deploy --auto`, take the newest build the images' `main-latest`
+names. A tagged release publishes its own images, tagged with its version
+(`v0.1.0`) and its commit, built from the release's x86_64 bundle
+([#1183](https://github.com/bricef/factor-q/issues/1183)), so the
+instance can run a release instead:
+
+```sh
+docker compose run --rm ops deploy v0.1.0   # that release, once, by hand
+```
+
+It can also follow releases. `FQ_DEPLOY_TRACK=release` in `.env` makes
+`deploy` and `deploy --auto` take the repository's latest published
+release (`FQ_RELEASE_REPO`, default `bricef/factor-q`), as GitHub's API
+names it. A draft is never deployed, nor a pre-release, so a release
+reaches the instance when the maintainer publishes it, on the next quiet
+hour. `FQ_DEPLOY_TRACK=main`, or no line, follows `main` again. A deploy
+by name, a sha or a `vX.Y.Z`, works on either track.
+
+A release is checked harder than a main build. Its daemon image must
+report the release's version and a clean commit, and every image under
+the tag must report that commit and, where the binary prints one, that
+version. `FQ_TAG` then holds the release tag, `docker compose ps` shows
+it, and a rollback is a deploy of whatever tag was live before. The
+deploy message lists the commits between the two builds, whatever their
+tags.
+
+The choice lives in `.env`, beside `FQ_TAG`, because it belongs to the
+instance, not to a build. What a build carries changes with the build:
+its `compose.yml` and `infra/`, laid over the instance's on every
+deploy, and the scheduler's `ops.crontab`, inside its ops image. A
+choice declared there would flip with it: a `main` build that says
+"follow releases" deploys a release, whose older files say "follow
+main", which deploys `main` again. Switching the dogfood instance is the
+maintainer's action: set the line in the host's `.env` (or wherever that
+file is declared), then `deploy` by hand or wait for the hour. To see
+what the next deploy would take first, without changing anything:
+
+```sh
+docker compose run --rm ops deploy --resolve latest   # prints the tag and the commit
+```
+
+It reads `.env` exactly as the deploy does; nothing else sets the track.
+
+**Following releases can move the instance backwards.** A release is
+usually older than `main`'s newest build: switching a `main`-following
+instance to releases while `main` is ahead would put an older daemon on
+state a newer one wrote, and an older reader may refuse what a newer
+writer left (a newer event version, a migrated store). GitHub's "latest
+release" can also move backwards, when a newer release is deleted or
+demoted to a pre-release. So an unattended deploy never moves to a
+release behind the running build. It asks GitHub how the release's
+commit stands to the running one: `ahead` deploys; `behind`, or
+`diverged` (a release off the running build's line), defers and sends
+one notice naming both builds; no answer defers too. The hourly runs
+keep deferring until a human acts: wait for a release that is ahead, or
+deploy the older one by hand (`deploy v0.1.0`), which only notes the
+move and makes it. Switching an instance from `main` to releases is
+therefore safest right after a release, from the commit it was cut from.
 
 ## The ops service: `docker compose run --rm ops <verb>`
 
