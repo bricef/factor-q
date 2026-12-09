@@ -433,6 +433,28 @@ mod tests {
 
     use crate::pages::unreachable_page;
 
+    /// `--version` names the release and the commit, as `fq` and `fqd`
+    /// do — `fq-dashboard <semver> (<sha> <target>)` — so a bundle or an
+    /// image says which release it holds, not only which commit (#1185).
+    #[test]
+    fn version_names_the_release_and_the_commit() {
+        use clap::CommandFactory;
+        let line = Args::command().render_long_version();
+        let rest = line
+            .trim_end()
+            .strip_prefix(concat!("fq-dashboard ", env!("CARGO_PKG_VERSION"), " ("))
+            .unwrap_or_else(|| panic!("--version does not name the release: {line:?}"));
+        let (sha, target) = rest
+            .strip_suffix(')')
+            .and_then(|inner| inner.split_once(' '))
+            .unwrap_or_else(|| panic!("--version does not name a commit and a target: {line:?}"));
+        assert_eq!(sha, OWN_SHA, "--version names another commit: {line:?}");
+        assert!(
+            !target.is_empty() && !target.contains(' '),
+            "--version names no target: {line:?}"
+        );
+    }
+
     async fn body_string(resp: axum::response::Response) -> String {
         let bytes = resp.into_body().collect().await.unwrap().to_bytes();
         String::from_utf8(bytes.to_vec()).unwrap()
