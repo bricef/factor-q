@@ -109,5 +109,92 @@ class ReleaseBundleTest(unittest.TestCase):
         self.assertEqual(self.installed(), [])
 
 
+# Every binary `just package` bundles must say it is this build: the
+# workspace's version, the commit the bundle is cut from, the target it
+# was built for, and no -dirty. Each runner builds natively, so it can ask
+# every binary before packaging it; one that answers anything else is a
+# stale or foreign build, and the bundle is refused (#1210's review).
+class PackageTest(unittest.TestCase):
+    def setUp(self):
+        self.root = pathlib.Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, self.root)
+        (self.root / "Cargo.toml").write_text(f'[workspace.package]\nversion = "{VERSION}"\n')
+        (self.root / ".gitignore").write_text("dist/\ntarget/\nadapters/*/target/\nscripts/\n")
+        git = ["git", "-c", "user.name=t", "-c", "user.email=t@t", "-C", str(self.root)]
+        subprocess.run(git + ["init", "-q"], check=True)
+        subprocess.run(git + ["add", "-A"], check=True)
+        subprocess.run(git + ["commit", "-q", "-m", "t"], check=True)
+        self.sha = subprocess.run(git + ["rev-parse", "--short=12", "HEAD"], check=True,
+                                  capture_output=True, text=True).stdout.strip()
+        run = subprocess.run(["just", "--justfile", str(ROOT / "justfile"), "--evaluate", "bundle_bins"],
+                             capture_output=True, text=True, check=True)
+        self.specs = run.stdout.split()
+        for spec in self.specs:
+            self.binary(spec, f"{spec.split(':', 1)[1]} {VERSION} ({self.sha} {TARGET})")
+
+    def binary(self, spec, line, status=0):
+        """A stub at the spec's built path that prints `line` for --version."""
+        crate_dir, name = spec.split(":", 1)
+        path = self.root / crate_dir / "target" / TARGET / "release" / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(f"#!/bin/sh\necho '{line}'\nexit {status}\n")
+        path.chmod(0o755)
+
+    def spec_of(self, name):
+        return next(s for s in self.specs if s.endswith(":" + name))
+
+    def package(self):
+        # package.sh finds the tree it packages from its own location, so a
+        # copy of it in the scratch tree packages the scratch tree.
+        script = self.root / "scripts" / "package.sh"
+        script.parent.mkdir(exist_ok=True)
+        shutil.copy(ROOT / "scripts" / "package.sh", script)
+        run = subprocess.run(["bash", str(script), TARGET, *self.specs],
+                             capture_output=True, text=True)
+        bundle = self.root / "dist" / f"factor-q-{VERSION}-{TARGET}.tar.gz"
+        return run.returncode, run.stdout + run.stderr, bundle
+
+    def assert_refused(self, name, line):
+        status, output, bundle = self.package()
+        self.assertNotEqual(status, 0, output)
+        self.assertIn(name, output, "the refusal does not name the binary")
+        self.assertIn(line, output, "the refusal does not say what the binary reported")
+        self.assertFalse(bundle.exists(), "a bundle was written")
+
+    def test_a_bundle_whose_binaries_name_this_build_is_packaged(self):
+        status, output, bundle = self.package()
+        self.assertEqual(status, 0, output)
+        with tarfile.open(bundle) as tar:
+            names = sorted(m.name.lstrip("./") for m in tar.getmembers() if m.isfile())
+        self.assertEqual([n for n in names if n in DEPLOYABLES], sorted(DEPLOYABLES))
+
+    def test_a_binary_reporting_another_version_is_refused(self):
+        line = f"fq-cron 0.0.9 ({self.sha} {TARGET})"
+        self.binary(self.spec_of("fq-cron"), line)
+        self.assert_refused("fq-cron", line)
+
+    def test_a_binary_from_another_commit_is_refused(self):
+        line = f"github-watcher {VERSION} (7cf3219dfeea {TARGET})"
+        self.binary(self.spec_of("github-watcher"), line)
+        self.assert_refused("github-watcher", line)
+
+    def test_a_binary_from_a_dirty_tree_is_refused(self):
+        line = f"fqd {VERSION} ({self.sha}-dirty {TARGET})"
+        self.binary(self.spec_of("fqd"), line)
+        self.assert_refused("fqd", line)
+
+    def test_a_binary_built_for_another_target_is_refused(self):
+        line = f"fq-dashboard {VERSION} ({self.sha} aarch64-apple-darwin)"
+        self.binary(self.spec_of("fq-dashboard"), line)
+        self.assert_refused("fq-dashboard", line)
+
+    def test_a_binary_that_cannot_answer_is_refused(self):
+        self.binary(self.spec_of("fq-cas"), "Exec format error", status=126)
+        status, output, bundle = self.package()
+        self.assertNotEqual(status, 0, output)
+        self.assertIn("fq-cas", output)
+        self.assertFalse(bundle.exists(), "a bundle was written")
+
+
 if __name__ == "__main__":
     unittest.main()
