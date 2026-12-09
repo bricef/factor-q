@@ -184,6 +184,7 @@ pub(crate) fn llm_failure_event(
             duration_ms: call.duration_ms,
             usage: call.usage,
             origin: call.origin.clone(),
+            error_message_withheld: None,
         }),
     );
     let (Some(usage), Some((input_cost, output_cost, total_cost))) = (call.usage, priced) else {

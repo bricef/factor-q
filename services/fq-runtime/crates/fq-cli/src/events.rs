@@ -170,9 +170,13 @@ fn event_summary(event: &Event) -> String {
                 .as_ref()
                 .map(|c| format!(" cost=${:.6}", c.total_cost))
                 .unwrap_or_default();
+            // One the broker refused whole went out without its message
+            // (#1202): the line says why, never an empty message.
             format!(
                 "llm.failure {:?} model={} {}{cost_suffix}",
-                p.error_kind, p.model, p.error_message
+                p.error_kind,
+                p.model,
+                p.error_text()
             )
         }
         EventPayload::ToolCall(p) => format!("tool.call {}", p.tool_name),
@@ -641,6 +645,7 @@ mod tests {
                 duration_ms: 12,
                 usage: None,
                 origin: Default::default(),
+                error_message_withheld: None,
             }),
         );
         assert_eq!(

@@ -173,13 +173,15 @@ impl TurnFold {
             // renders `" [error]"` from it — precisely the entry the
             // WAL-backed transcript produced and the Turn-backed one
             // lost when the read path flipped. The message is the
-            // content, because on a failed call it is all there is.
+            // content, because on a failed call it is all there is; one
+            // the broker refused whole went out without it, and the
+            // content says why (#1202).
             EventPayload::LlmFailure(p) => Some(base(
                 p.round,
                 None,
                 TurnAction::Assistant {
                     model: p.model.clone(),
-                    content: Some(p.error_message.clone()),
+                    content: Some(p.error_text()),
                     // A failed call produced no turn, so there is no
                     // reasoning to show — absent, not opaque.
                     reasoning: None,
@@ -632,6 +634,7 @@ mod tests {
                 duration_ms: 12,
                 usage: None,
                 origin: Default::default(),
+                error_message_withheld: None,
             }),
         );
 
@@ -750,6 +753,7 @@ mod tests {
                 duration_ms: 12,
                 usage: None,
                 origin: Default::default(),
+                error_message_withheld: None,
             }),
         )
         .with_cost(CostMetadata {

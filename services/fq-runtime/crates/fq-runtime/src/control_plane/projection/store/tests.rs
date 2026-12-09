@@ -595,6 +595,7 @@ fn sample_llm_failure(agent: &str, inv: Uuid, cost: Option<f64>) -> Event {
             duration_ms: 900,
             usage,
             origin: crate::events::LlmCallOrigin::AgentTurn,
+            error_message_withheld: None,
         }),
     );
     let (Some(total_cost), Some(usage)) = (cost, usage) else {

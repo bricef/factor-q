@@ -287,6 +287,7 @@ fn exemplars() -> Vec<Event> {
                 duration_ms: 1500,
                 usage: None,
                 origin: LlmCallOrigin::AgentTurn,
+                error_message_withheld: None,
             }),
         ),
         chained(
@@ -671,6 +672,48 @@ fn variants() -> Vec<(&'static str, Event)> {
             )
             .with_cost(CostMetadata {
                 call_id: llm_call(),
+                model: MODEL.to_string(),
+                input_tokens: 120,
+                output_tokens: 30,
+                cache_read_tokens: 0,
+                cache_write_tokens: 0,
+                reasoning_tokens: Some(12),
+                input_cost: 0.000096,
+                output_cost: 0.00012,
+                total_cost: 0.000216,
+                cumulative_invocation_cost: 0.000216,
+                cumulative_agent_cost: 0.000216,
+                origin: LlmCallOrigin::AgentTurn,
+                reported_cost: None,
+                pricing_table: Some(corpus_provenance().version()),
+            }),
+        ),
+        (
+            // An `llm.failure` the broker refused whole, as it went out in
+            // its place without its error message, carrying the call's
+            // usage and cost (issue 1202). The exemplar above went out whole
+            // and has no `error_message_withheld`; this pins the field's
+            // spelling, and that `error_message` is still written, empty.
+            "error_message_withheld",
+            chained(
+                33,
+                EventPayload::LlmFailure(LlmFailurePayload {
+                    round: 2,
+                    call_id: fixed(4003),
+                    model: MODEL.to_string(),
+                    error_kind: LlmErrorKind::EmptyResponse,
+                    error_message: String::new(),
+                    duration_ms: 900,
+                    usage: Some(usage()),
+                    origin: LlmCallOrigin::AgentTurn,
+                    error_message_withheld: Some(WithheldErrorMessage {
+                        size_bytes: 1_153_433,
+                        limit_bytes: 1_048_576,
+                    }),
+                }),
+            )
+            .with_cost(CostMetadata {
+                call_id: fixed(4003),
                 model: MODEL.to_string(),
                 input_tokens: 120,
                 output_tokens: 30,

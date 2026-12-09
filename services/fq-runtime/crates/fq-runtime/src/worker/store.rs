@@ -46,6 +46,7 @@ mod durable_starts;
 mod llm_failure;
 mod llm_origin;
 mod llm_response;
+mod stand_in;
 mod state_update;
 pub(crate) mod terminal_outcome;
 // The verdict type and its check are the kit's; re-exported so the

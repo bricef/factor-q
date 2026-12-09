@@ -46,6 +46,12 @@ impl<R: Reducer + Send + Sync> ReducerRunner<R> {
     /// goes on, and a later resume must not publish it again. A stop
     /// before that leaves the copy for the resume (issue 1167). An agent
     /// turn's row keeps it, for the reproduction of the run's ending.
+    ///
+    /// An `llm.failure` the broker refuses for its size, a provider's long
+    /// error text say, goes out without its error message, carrying the
+    /// call's usage and cost, the row keeping that in the whole event's
+    /// place, and the refusal is returned, which ends the run as before
+    /// (#828; issue 1202, `owed_response/withheld.rs`).
     pub(super) async fn fail_llm_call(
         &self,
         call: FailedCall<'_>,
@@ -114,7 +120,7 @@ impl<R: Reducer + Send + Sync> ReducerRunner<R> {
             .map_err(map_store_err)?;
 
         self.publish_chained(cursor, dispatched).await?;
-        self.publish_chained(cursor, failure).await?;
+        self.publish_outcome(cursor, failure).await?;
         if *call.origin == LlmCallOrigin::AgentTurn {
             return Ok(());
         }

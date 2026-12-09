@@ -1456,6 +1456,13 @@ usage and cost, so `fq costs` counts the call, and `fq invocation
 turns` shows the turn as an error saying the answer is not on the
 record ([#1017](https://github.com/bricef/factor-q/issues/1017)). The
 answer itself is kept only in the worker's store, on the call's row.
+When it is a failed call's `llm.failure`, made too large by a
+provider's long error text, the run first publishes that event
+without its error message, carrying the call's usage and cost, so
+`fq costs` counts the call too; `fq events` and `fq invocation turns`
+say the message is not on the record, with the event's size and the
+limit ([#1202](https://github.com/bricef/factor-q/issues/1202)). The
+message itself is kept only on the call's row in the worker's store.
 
 Once the run has started, the worker's row is marked terminal and the
 workspace reclaimed, so a restart has nothing to resume, and the

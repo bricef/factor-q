@@ -115,8 +115,8 @@ pub use envelope::{CostMetadata, Envelope};
 pub use llm::{
     AssistantPart, Effort, LlmCallOrigin, LlmDispatchedPayload, LlmErrorKind, LlmFailurePayload,
     LlmRequestPayload, LlmResponsePayload, Message, MessageToolCall, Reasoning, ReasoningContent,
-    RequestParams, StopReason, TokenUsage, ToolResult, ToolSchema, WithheldParts, assistant_parts,
-    assistant_text, assistant_tool_calls, reduce_reasoning,
+    RequestParams, StopReason, TokenUsage, ToolResult, ToolSchema, WithheldErrorMessage,
+    WithheldParts, assistant_parts, assistant_text, assistant_tool_calls, reduce_reasoning,
 };
 pub use operator_signal::{
     OperatorSignalPayload, PendingSignal, SignalKind, SignalKindError, SignalReferences,

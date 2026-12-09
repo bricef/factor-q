@@ -92,6 +92,7 @@ fn kept_failure() -> KeptCopy {
             origin: LlmCallOrigin::Sampling {
                 server: "srv".to_string(),
             },
+            error_message_withheld: None,
         }),
     );
     kept

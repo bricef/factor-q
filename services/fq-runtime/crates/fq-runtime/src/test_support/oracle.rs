@@ -822,6 +822,7 @@ mod tests {
             duration_ms: 1,
             usage: None,
             origin: Default::default(),
+            error_message_withheld: None,
         })
     }
 

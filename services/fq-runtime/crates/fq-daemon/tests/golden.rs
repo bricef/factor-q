@@ -303,6 +303,7 @@ fn llm_failure(agent: &str, invocation: &str, seq: u32, at_ms: i64, total_cost: 
             reasoning_tokens: None,
         }),
         origin: LlmCallOrigin::AgentTurn,
+        error_message_withheld: None,
     });
     stamp(
         Event::new(AgentId::new(agent).unwrap(), inv(invocation), payload),
