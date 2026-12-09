@@ -97,7 +97,10 @@ factor-q/
 Pre-built binaries for Linux (x86_64 and aarch64) and Apple Silicon macOS are on the
 [releases page](https://github.com/bricef/factor-q/releases); the first is
 [`v0.0.1`](https://github.com/bricef/factor-q/releases/tag/v0.0.1). The installer picks the bundle for your platform,
-verifies its checksum, and installs `fq`, `fqd` and `fq-cas` into `~/.local/bin`:
+verifies its checksum, and installs every binary into `~/.local/bin`: the client `fq`, the
+daemon `fqd`, the store CLI `fq-cas`, the dashboard `fq-dashboard`, and the trigger adapters
+`github-watcher` and `fq-cron`. Each answers `--version` with the release and the commit it was
+built from:
 
 ```sh
 curl -fsSL https://raw.githubusercontent.com/bricef/factor-q/main/install.sh | sh

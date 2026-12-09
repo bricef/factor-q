@@ -12,7 +12,8 @@
 #                       (e.g. the dogfood launchers, so they travel with
 #                       the binaries they launch — #102)
 #   e.g. scripts/package.sh x86_64-unknown-linux-musl .:fq .:fq-cas
-# (normally invoked via `just package <target>` / `just package-main <target>`).
+# (normally invoked via `just package <target>`, with the justfile's
+# `bundle_bins`).
 set -euo pipefail
 
 target="${1:?usage: package.sh <target> <crate-dir>:<bin> ...}"

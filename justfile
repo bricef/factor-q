@@ -684,6 +684,13 @@ test-audit-main-issue:
 test-publish-main:
     python3 -m unittest discover -s scripts/tests -p 'test_publish_main.py'
 
+# What `just package` bundles, read from the recipe, and what install.sh
+# does with a bundle, against a fake release on a file:// base: every
+# deployable installed, or none. Stdlib unittest, a phase of `just quality`.
+# Run the release bundle and install.sh tests.
+test-release-bundle:
+    python3 -m unittest discover -s scripts/tests -p 'test_release_bundle.py'
+
 # === Code quality ===
 
 # No include!-based code splicing (postmortem of
@@ -992,6 +999,7 @@ quality:
     run_phase "test-metrics-log" just test-metrics-log
     run_phase "test-audit-main-issue" just test-audit-main-issue
     run_phase "test-publish-main" just test-publish-main
+    run_phase "test-release-bundle" just test-release-bundle
     run_phase "lint-sizes"   just lint-sizes
     run_phase "lint-fmt"     just lint-fmt
     run_phase "lint-clippy"  just lint-clippy
@@ -1013,11 +1021,8 @@ check-version tag:
     fi
     echo "release tag {{tag}} matches Cargo version v${cargo_version}"
 
-# This builds all four; the two packaging recipes then differ in what
-# they ship. `just package` (tagged releases) takes fq, fqd and fq-cas —
-# the daemon has to be in a versioned install, and has been since the
-# fq/fqd split. `just package-main` (the deploy bundle) adds fq-dashboard
-# and the Go adapters.
+# The four Rust binaries of the bundle; `build-watcher` and `build-cron`
+# build the two Go ones (`package` lists all six).
 # Build the release binaries (fq, fqd, fq-cas, fq-dashboard) for a target triple.
 # `--locked`: a release is built from the lockfile CI tested, never from a
 # fresh resolution, and a lockfile out of step with Cargo.toml fails the build.
@@ -1027,11 +1032,21 @@ build-release target:
     cargo build --release --locked --target {{target}} -p fq-store --features cli --bin fq-cas
     cargo build --release --locked --target {{target}} -p fq-dashboard
 
-# Rust binaries build into the workspace root target/ (#194), so their specs
-# use `.` as the crate dir; the Go adapters keep per-adapter target dirs.
+# Every binary factor-q deploys: the client, the daemon, the store CLI, the
+# dashboard and the two trigger adapters (#1185). A tagged release
+# (release.yml) and the rolling `main-latest` (main-artifacts.yml) ship this
+# same bundle, the binary-only channel for hosts that are not containerised;
+# the dogfood host deploys the images instead (ADR-0035; ops/dogfood/deploy.sh).
+# install.sh installs exactly these, all or none, and `just
+# test-release-bundle` holds both lists to the same six. Rust binaries build into
+# the workspace root target/ (#194), so their specs use `.` as the crate dir;
+# the Go adapters keep per-adapter target dirs.
+bundle_bins := ".:fq .:fqd .:fq-cas .:fq-dashboard adapters/github-watcher:github-watcher adapters/fq-cron:fq-cron"
+
+# Run `build-release`, `build-watcher` and `build-cron` for the target first.
 # Package the built binaries into a single bundle in dist/ (.tar.gz + .sha256).
 package target:
-    bash scripts/package.sh {{target}} .:fq .:fqd .:fq-cas
+    bash scripts/package.sh {{target}} {{bundle_bins}}
 
 # Create a draft GitHub release for a tag from the dist/ artifacts.
 publish-release tag:
@@ -1066,14 +1081,6 @@ go-adapter dir bin target:
     cd "{{dir}}"
     CGO_ENABLED=0 go build -ldflags "-X main.releaseVersion=${version} -X main.buildTarget={{target}}" \
         -o "target/{{target}}/release/{{bin}}" .
-
-# Every deployable, as the binary-only channel for hosts that are not
-# containerised (install.sh, a bare VM). The dogfood host deploys the
-# images instead (ADR-0035; ops/dogfood/deploy.sh), so the bundle no
-# longer carries launchers.
-# Package the rolling main-branch deploy bundle into dist/.
-package-main target:
-    bash scripts/package.sh {{target}} .:fq .:fqd .:fq-dashboard .:fq-cas adapters/github-watcher:github-watcher adapters/fq-cron:fq-cron
 
 # The steps and why they run in that order are in scripts/publish-main.sh.
 # Publish/refresh the rolling `main-latest` pre-release from dist/.
