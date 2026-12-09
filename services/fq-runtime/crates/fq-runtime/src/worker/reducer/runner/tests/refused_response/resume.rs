@@ -20,7 +20,7 @@ use fq_tools::ToolResult;
 /// Stop the run after its response went out without its parts and before
 /// its row is marked finished: the write of the mark fails, as it does when
 /// the daemon stops first, and the run is left in flight.
-async fn stopped_before_the_runs_mark(world: &World) {
+pub(super) async fn stopped_before_the_runs_mark(world: &World) {
     let db = world.worker_db().await;
     sqlx::query(
         "CREATE TRIGGER the_daemon_stops \
