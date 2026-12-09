@@ -256,3 +256,99 @@ async fn a_resume_under_a_lower_limit_counts_a_failure_that_went_out_whole_once(
     }
     assert_the_cost_reports_count_each_call_once(&world, &events, billed(), 1, PROMPT).await;
 }
+
+/// The row keeps the failure without its error message before that event
+/// goes out. Here the write that keeps it fails, as it does when the daemon
+/// stops first: nothing goes out in the whole event's place, the row still
+/// keeps the whole failure, and the run is left in flight, with nothing on
+/// the stream saying the message was withheld. So a resume under a broker
+/// that now takes the whole event publishes it whole and reproduces the
+/// failure, which ends the run on its `failed`, as a failed agent turn
+/// ends it. Had the event without its message gone out before the write,
+/// the stream would hold it and then the whole event, and the run's ending
+/// would contradict the refusal the stream recorded (the review of PR
+/// 1214).
+#[tokio::test]
+async fn a_stop_at_the_rows_keep_publishes_nothing_in_the_failures_place() {
+    let (world, broker) = a_world(Limit::UnderTheText).await;
+    let db = world.worker_db().await;
+    sqlx::query(
+        "CREATE TRIGGER the_daemon_stops \
+         BEFORE UPDATE OF failure_event ON llm_dispatch \
+         WHEN OLD.failure_event IS NOT NULL AND NEW.failure_event IS NOT NULL \
+         BEGIN SELECT RAISE(ABORT, 'the daemon stopped'); END",
+    )
+    .execute(&db)
+    .await
+    .unwrap();
+    let outcome = world.run_with(&model()).await;
+    sqlx::query("DROP TRIGGER the_daemon_stops")
+        .execute(&db)
+        .await
+        .unwrap();
+    db.close().await;
+    assert!(
+        matches!(outcome, Err(ExecutorError::WorkerStore(_))),
+        "the stop at the row's keep: {outcome:?}"
+    );
+    let events = world.sink.events();
+    assert_eq!(
+        kinds(&events),
+        ["triggered", "llm_request", "llm_dispatched"],
+        "nothing went out in the whole failure's place"
+    );
+    let whole = the_whole_failure(&broker);
+    let invocation_id = world.invocation_id().to_string();
+    let rows = world
+        .store
+        .list_llm_dispatches_for_invocation(&invocation_id)
+        .await
+        .unwrap();
+    let [row] = &rows[..] else {
+        panic!("one call: {rows:?}");
+    };
+    let kept = world
+        .store
+        .llm_failure_event(&invocation_id, &row.request_id)
+        .await
+        .unwrap()
+        .expect("the row keeps a copy");
+    assert_same_event(
+        &Event::from_wire(kept.as_bytes()).unwrap(),
+        &whole,
+        "the row still keeps the whole failure",
+    );
+    assert_eq!(
+        world
+            .store
+            .find_in_flight_invocations()
+            .await
+            .unwrap()
+            .len(),
+        1,
+        "the run is left in flight"
+    );
+
+    broker.set(Limit::Raised);
+    let from = events.len();
+    let resumed = world
+        .runner
+        .resume(&world.agent, &FixtureClient::new(), world.invocation_id())
+        .await;
+    assert!(
+        matches!(resumed, Err(ExecutorError::Llm(_))),
+        "the resume reproduces the failure, which ends the run: {resumed:?}"
+    );
+    let events = world.sink.events();
+    assert_eq!(
+        kinds(&events[from..]),
+        ["llm_failure", "failed", "invocation_archived"],
+        "the resume's events"
+    );
+    assert_same_event(
+        &events[from],
+        &whole,
+        "the whole failure goes out, as nothing on the stream said otherwise",
+    );
+    assert_the_cost_reports_count_each_call_once(&world, &events, billed(), 1, PROMPT).await;
+}
