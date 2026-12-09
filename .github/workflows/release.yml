@@ -6,8 +6,9 @@ on:
 
 # No grant at workflow level: each job names its own, and a job that names
 # none gets none (#1190). Only `publish` can write to the repository, to
-# create the release; the build, which runs every dependency's build script
-# and third-party actions, can only read it.
+# create the release, and only `images` can push packages; the build, which
+# runs every dependency's build script and third-party actions, can only
+# read the repository.
 permissions: {}
 
 # Like ci.yml, every job drives its work through a `just` target so the
@@ -109,13 +110,53 @@ jobs:
         with:
           subject-path: dist/*.tar.gz
 
-  # Waits for the attestation too, so no draft exists without one.
+  # The release's container images (#1183): one per binary, the set
+  # main-artifacts.yml publishes for every merge, tagged with this
+  # release's tag and its twelve-hex commit (never `main-latest`). They are
+  # built from this run's own x86_64 musl bundle, so the images and the
+  # tarball carry the identical binaries, from the same commit and
+  # lockfile (#587). A job of its own, so the token that can push packages
+  # is never within reach of the build.
+  images:
+    name: Publish release images
+    needs: build
+    runs-on: ubuntu-latest
+    # contents: read for the checkout (the Dockerfile, the ops image's
+    # scripts, and the commit docker-publish checks the tag against);
+    # packages: write to push to the repository's container registry.
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      # This job's token can push packages, so the checkout keeps no copy
+      # of it in .git/config, where the image builds below could read it.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: extractions/setup-just@53165ef7e734c5c07cb06b3c8e7b647c5aa16db3 # v4.0.0
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: dist-x86_64-unknown-linux-musl
+          path: dist
+      - run: just docker-stage-bundle x86_64-unknown-linux-musl
+      - run: just docker-images "${GITHUB_SHA:0:12}"
+      - run: just docker-check "${GITHUB_SHA:0:12}"
+      # Logged in only for the push.
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ github.token }}
+      - run: just docker-publish "${GITHUB_SHA:0:12}" "${GITHUB_REF_NAME}"
+
+  # Waits for the attestation and the images too, so no draft exists
+  # without them.
   publish:
     name: Publish draft release
-    needs: [build, attest]
+    needs: [build, attest, images]
     runs-on: ubuntu-latest
-    # The one write in the workflow: `gh release create` makes the draft
-    # release and uploads its assets.
+    # The one write to the repository's contents: `gh release create`
+    # makes the draft release and uploads its assets.
     permissions:
       contents: write
     steps:
