@@ -520,7 +520,8 @@ docker_images := "fq-runtime fq-dogfood github-watcher fq-cron fq-dashboard fq-o
 # with no `-dirty` suffix — the same coherence check ops/dogfood/deploy.sh
 # applies to a bundle, moved to the publishing side so a mismatch never
 # reaches the registry. A release tag must be the version `dist/bin/fq`
-# reports. Run `docker-build <target> <sha>` (or `docker-stage-bundle` and
+# reports, and is never moved: one the registry already holds for another
+# commit is refused. Run `docker-build <target> <sha>` (or `docker-stage-bundle` and
 # `docker-images <sha>`) and `docker-check <sha>` first; this pushes what
 # they built and proved.
 # Push every image as <registry>/<name>:<sha> and :<alias> (main-latest or vX.Y.Z).
@@ -540,7 +541,20 @@ docker-publish sha alias="main-latest":
         main-latest) ;;
         v[0-9]*)
             version="$(printf '%s' "$reported" | awk '{print $2}')"
-            [ "$alias" = "v$version" ] || { echo "docker-publish: dist/bin/fq reports version '$version', not ${alias#v} — refusing to tag it $alias" >&2; exit 1; } ;;
+            [ "$alias" = "v$version" ] || { echo "docker-publish: dist/bin/fq reports version '$version', not ${alias#v} — refusing to tag it $alias" >&2; exit 1; }
+            # A release tag names one commit for good: a re-run of the
+            # same release may push it again, another commit may not take
+            # it over. Asked of fq-runtime, the first image pushed below,
+            # so even a run that stopped part-way has left it.
+            existing="{{docker_registry}}/fq-runtime:${alias}"
+            if answer="$(docker manifest inspect "$existing" 2>&1)"; then
+                docker pull -q "$existing" >/dev/null || { echo "docker-publish: $existing exists but cannot be pulled — refusing rather than overwrite it" >&2; exit 1; }
+                there="$(docker run --rm "$existing" --version | sed -nE 's/.*\(([0-9a-f]+(-dirty)?) .*/\1/p')"
+                [ "$there" = "$sha" ] || { echo "docker-publish: $existing already holds commit '${there:-unknown}', not $sha — a release tag is never moved; refusing" >&2; exit 1; }
+            elif ! printf '%s' "$answer" | grep -qiE 'no such manifest|manifest unknown|not found'; then
+                echo "docker-publish: cannot tell whether $existing exists ($answer) — refusing rather than overwrite it" >&2
+                exit 1
+            fi ;;
         *) echo "docker-publish: the second tag is main-latest or a release's vX.Y.Z, not '$alias'" >&2; exit 1 ;;
     esac
     # The ops image carries no binary; its stamp is the build-arg

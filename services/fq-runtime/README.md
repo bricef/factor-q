@@ -274,7 +274,9 @@ They are built from the release's own x86_64 musl bundle (`just
 docker-stage-bundle`, then `just docker-images <sha>`), so a release's
 image and its tarball carry the identical binaries. `just docker-publish
 <sha> v0.1.0` refuses the release tag unless `fq --version` reports
-version `0.1.0`. When the tagged commit was a merge to `main`, its commit
+version `0.1.0`, and refuses it if the registry's `fq-runtime:v0.1.0`
+already holds another commit: a release tag is never moved, though a
+re-run of the same release may push it again. When the tagged commit was a merge to `main`, its commit
 tag was pushed by `main-artifacts.yml` first; the release pushes it again.
 Both builds come from that commit and lockfile, so either is that
 commit's build.
