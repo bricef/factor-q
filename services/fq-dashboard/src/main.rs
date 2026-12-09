@@ -49,16 +49,17 @@ use pages::{
 };
 
 /// This build's git SHA (stamped by build.rs). Compared against the
-/// daemon's build, which `control.status` carries, and printed by
-/// `--version` as `fq-dashboard <sha>` (watcher-style) so deploy.sh
-/// can verify bundle coherence.
+/// daemon's build, which `control.status` carries. `--version` prints
+/// it as `fq` does, `fq-dashboard <semver> (<sha> <target>)`, so
+/// deploy.sh can verify bundle coherence and a release says which
+/// release it is (#1185).
 const OWN_SHA: &str = env!("FQ_GIT_SHA");
 
 #[derive(Parser)]
 #[command(
     name = "fq-dashboard",
     about = "factor-q operator dashboard (read-only)",
-    version = OWN_SHA
+    version = env!("FQ_VERSION_LONG")
 )]
 struct Args {
     #[command(subcommand)]
@@ -432,6 +433,28 @@ mod tests {
     use tower::ServiceExt;
 
     use crate::pages::unreachable_page;
+
+    /// `--version` names the release and the commit, as `fq` and `fqd`
+    /// do — `fq-dashboard <semver> (<sha> <target>)` — so a bundle or an
+    /// image says which release it holds, not only which commit (#1185).
+    #[test]
+    fn version_names_the_release_and_the_commit() {
+        use clap::CommandFactory;
+        let line = Args::command().render_long_version();
+        let rest = line
+            .trim_end()
+            .strip_prefix(concat!("fq-dashboard ", env!("CARGO_PKG_VERSION"), " ("))
+            .unwrap_or_else(|| panic!("--version does not name the release: {line:?}"));
+        let (sha, target) = rest
+            .strip_suffix(')')
+            .and_then(|inner| inner.split_once(' '))
+            .unwrap_or_else(|| panic!("--version does not name a commit and a target: {line:?}"));
+        assert_eq!(sha, OWN_SHA, "--version names another commit: {line:?}");
+        assert!(
+            !target.is_empty() && !target.contains(' '),
+            "--version names no target: {line:?}"
+        );
+    }
 
     async fn body_string(resp: axum::response::Response) -> String {
         let bytes = resp.into_body().collect().await.unwrap().to_bytes();

@@ -286,6 +286,10 @@ rust-ci: runtime-ci store-ci dashboard-ci test-support-ci
 
 # The Go trigger adapters — standalone binaries that talk to factor-q only
 # through the trigger wire contract, never fq-runtime code.
+# The last step builds each adapter as a release does (`go-adapter`, for
+# this host) and checks it answers --version with the workspace version
+# and the triple it was built for (#1185). The commit is checked for its
+# form only: Go reads it from the enclosing git repository.
 # Run the Go adapter gate (gofmt, vet, test, build).
 gate-adapters: install-nats
     #!/usr/bin/env bash
@@ -295,6 +299,24 @@ gate-adapters: install-nats
         dir="${module%/go.mod}"
         echo "== $dir"
         (cd "$dir" && test -z "$(gofmt -l .)" && go vet ./... && FQ_TEST_NATS_SERVER="{{nats_bin}}" go test ./... && go build -o /dev/null .) || { echo "FAIL: $dir"; fail=1; }
+    done
+    case "$(go env GOOS)/$(go env GOARCH)" in
+        linux/amd64)  triple=x86_64-unknown-linux-gnu ;;
+        linux/arm64)  triple=aarch64-unknown-linux-gnu ;;
+        darwin/arm64) triple=aarch64-apple-darwin ;;
+        *) echo "FAIL: no target triple mapped for $(go env GOOS)/$(go env GOARCH)"; exit 1 ;;
+    esac
+    version="$(grep -m1 '^version = ' Cargo.toml | sed 's/.*"\(.*\)".*/\1/')"
+    for module in adapters/*/go.mod; do
+        dir="${module%/go.mod}"
+        bin="${dir##*/}"
+        echo "== $dir, stamped for $triple"
+        if ! line="$(just go-adapter "$dir" "$bin" "$triple" >/dev/null && "$dir/target/$triple/release/$bin" --version)"; then
+            echo "FAIL: $dir stamped build"; fail=1; continue
+        fi
+        echo "$line"
+        [[ "$line" =~ ^"$bin $version ("[0-9a-f]{12}(-dirty)?" $triple)"$ ]] \
+            || { echo "FAIL: $dir --version printed '$line', want '$bin $version (<commit> $triple)'"; fail=1; }
     done
     exit $fail
 
@@ -1017,12 +1039,21 @@ publish-release tag:
 
 # === Main-branch deploy artifacts (#102) ===
 
+# Build the github-watcher for a target triple.
+build-watcher target: (go-adapter "adapters/github-watcher" "github-watcher" target)
+
+# Build fq-cron for a target triple.
+build-cron target: (go-adapter "adapters/fq-cron" "fq-cron" target)
+
 # Builds into the same target/<triple>/release/ layout the Rust binaries
 # use (per-adapter, so the package.sh spec form stays uniform). Pure Go with
-# CGO_ENABLED=0 — as static as the musl Rust builds; the git SHA is embedded
-# by Go's default -buildvcs.
-# Build the github-watcher for a target triple.
-build-watcher target:
+# CGO_ENABLED=0 — as static as the musl Rust builds — for the GOOS/GOARCH
+# the triple names. The git SHA is embedded by Go's default -buildvcs; the
+# release version (the workspace's, as in the Rust binaries) and the
+# triple are stamped with -ldflags -X, so --version reads
+# "<bin> <version> (<sha> <triple>)" as fq's does (#1185).
+[private]
+go-adapter dir bin target:
     #!/usr/bin/env bash
     set -euo pipefail
     case "{{target}}" in
@@ -1031,12 +1062,10 @@ build-watcher target:
         aarch64-apple-darwin)    export GOOS=darwin GOARCH=arm64 ;;
         *) echo "no GOOS/GOARCH mapping for target {{target}}" >&2; exit 1 ;;
     esac
-    cd adapters/github-watcher
-    CGO_ENABLED=0 go build -o "target/{{target}}/release/github-watcher" .
-
-# Build fq-cron for the target triple.
-build-cron target:
-    cd adapters/fq-cron && CGO_ENABLED=0 go build -o "target/{{target}}/release/fq-cron" .
+    version="$(grep -m1 '^version = ' Cargo.toml | sed 's/.*"\(.*\)".*/\1/')"
+    cd "{{dir}}"
+    CGO_ENABLED=0 go build -ldflags "-X main.releaseVersion=${version} -X main.buildTarget={{target}}" \
+        -o "target/{{target}}/release/{{bin}}" .
 
 # Every deployable, as the binary-only channel for hosts that are not
 # containerised (install.sh, a bare VM). The dogfood host deploys the

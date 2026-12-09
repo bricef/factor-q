@@ -60,7 +60,7 @@ The store lives under --root (env FQ_CAS_ROOT, default ./.fq-cas).";
 #[command(
     name = "fq-cas",
     about = "Content-addressed storage CLI (factor-q fq-store)",
-    version,
+    version = env!("FQ_VERSION_LONG"),
     after_help = AFTER_HELP
 )]
 struct Cli {

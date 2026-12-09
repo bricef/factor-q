@@ -290,7 +290,7 @@ Every flag has an environment-variable fallback.
 | `--task-template` | `GHW_TASK_TEMPLATE` | `Implement the fix described in GitHub issue #%d.` | `%d` = issue number |
 | `--health-bind` | `GHW_HEALTH_BIND` | `127.0.0.1:9473` | loopback address of `GET /healthz`; empty disables |
 | `--probe` | — | | ask the running watcher's `/healthz` and exit 0 on healthy — the container's `HEALTHCHECK`; needs no `--repo` |
-| `--version` | — | | print `github-watcher <commit>` and exit |
+| `--version` | — | | print `github-watcher <version> (<commit> <target>)`, as `fq` does, and exit. `just build-watcher` stamps the release version and the target triple; a plain `go build` prints `unknown` and GOOS/GOARCH |
 
 `/healthz` answers 200 while the NATS connection is up and the poll loop
 has completed a cycle within three intervals, 503 otherwise, with a small
