@@ -8,7 +8,8 @@
 # Every action is pinned to a full commit SHA with a `# vX.Y.Z` comment
 # (production-readiness review, E2; #1184), because a tag can be moved to
 # different code after the fact. Dependabot moves the SHA and the comment
-# together.
+# together, and `just lint-workflows` (in `just quality`) fails on any
+# action that is not pinned to a full SHA (#1190).
 version: 2
 updates:
   - package-ecosystem: cargo

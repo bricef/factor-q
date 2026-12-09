@@ -159,13 +159,50 @@ class LintWorkflowsTest(unittest.TestCase):
         self.assertNotIn("artipacked", output)
 
     def test_a_workflow_zizmor_cannot_read_fails(self):
+        # Beside a good workflow, so that leaving the bad one out would
+        # still have audited something and passed.
         self.assert_fails({
-            ".github/workflows/ci.yml": "name: t\non: push\njobs: [this is not a job map\n",
-        }, ".github/workflows/ci.yml", "zizmor")
+            ".github/workflows/good.yml": WORKFLOW.format(steps=steps(f"actions/checkout@{SHA} # v7.0.1")),
+            ".github/workflows/bad.yml": "name: t\non: push\njobs: [this is not a job map\n",
+        }, ".github/workflows/bad.yml", "zizmor")
 
     def test_a_tree_with_nothing_to_audit_fails(self):
         status, output = self.gate({".github/README": "no workflows here\n"})
         self.assertNotEqual(status, 0, output)
+
+    def test_a_zizmor_that_audited_nothing_fails_the_gate(self):
+        # A zizmor that exits 0 with no findings and no file audited — a
+        # future version that logs differently, or one that collected
+        # nothing — has checked nothing, and that is not a pass.
+        fake = self.tmp / "fake-zizmor"
+        fake.write_text("#!/bin/sh\necho '[]'\n")
+        fake.chmod(0o755)
+        status, output = self.gate({
+            ".github/workflows/ci.yml": WORKFLOW.format(steps=steps("actions/checkout@v4")),
+        }, zizmor=str(fake))
+        self.assertNotEqual(status, 0, output)
+        self.assertIn("audited no file", output)
+
+    def test_a_zizmor_that_fails_fails_the_gate(self):
+        # Even one that audited files and printed no finding first: its
+        # exit status says the audit did not finish.
+        fake = self.tmp / "fake-zizmor"
+        fake.write_text("#!/bin/sh\necho ' INFO audit: zizmor: completed ci.yml' >&2\necho '[]'\nexit 2\n")
+        fake.chmod(0o755)
+        status, output = self.gate({
+            ".github/workflows/ci.yml": WORKFLOW.format(steps=steps("actions/checkout@v4")),
+        }, zizmor=str(fake))
+        self.assertNotEqual(status, 0, output)
+        self.assertIn("exit 2", output)
+
+    def test_just_quality_runs_the_gate(self):
+        # The gate is only a gate while `just quality`, which the Code
+        # quality CI job runs, calls it.
+        show = subprocess.run(["just", "--justfile", str(ROOT / "justfile"), "--show", "quality"],
+                              capture_output=True, text=True)
+        self.assertEqual(show.returncode, 0, show.stderr)
+        self.assertIn("just lint-workflows", show.stdout)
+        self.assertIn("just test-lint-workflows", show.stdout)
 
     def test_a_missing_zizmor_fails_the_gate(self):
         status, output = self.gate({

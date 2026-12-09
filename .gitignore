@@ -26,8 +26,9 @@ docs/design/states/
 !.claude/settings.json
 !.claude/skills/
 
-# Pinned dev/test tooling fetched by `just install-nats` (#233) — a binary,
-# and reproducible from .nats-version, so it is never committed.
+# Pinned dev/test tooling fetched by `just install-nats` (#233) and `just
+# install-zizmor` (#1190) — binaries, reproducible from .nats-version and
+# the justfile's zizmor_version, so they are never committed.
 /.tools/
 
 # `just ci`'s phase log (scripts/ci-timing.sh, #223). Truncated by each run and
