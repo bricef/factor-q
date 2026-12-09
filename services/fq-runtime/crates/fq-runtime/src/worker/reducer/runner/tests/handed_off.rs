@@ -334,8 +334,10 @@ async fn a_kept_response_too_large_for_the_broker_goes_out_without_its_parts() {
 /// the test rather than hanging it.
 const DEADLINE: Duration = Duration::from_secs(20);
 
-/// A model whose one call waits until the test lets it answer.
+/// A model whose call waits until the test lets it answer, after `first`,
+/// when there is one, answered at once.
 struct HeldCall {
+    first: std::sync::Mutex<Option<ChatResponse>>,
     entered: Notify,
     release: Notify,
 }
@@ -343,8 +345,17 @@ struct HeldCall {
 impl HeldCall {
     fn new() -> Self {
         Self {
+            first: std::sync::Mutex::new(None),
             entered: Notify::new(),
             release: Notify::new(),
+        }
+    }
+
+    /// A model that answers `first` at once, and holds the call after it.
+    fn after(first: ChatResponse) -> Self {
+        Self {
+            first: std::sync::Mutex::new(Some(first)),
+            ..Self::new()
         }
     }
 
@@ -363,6 +374,9 @@ impl crate::llm::LlmClient for HeldCall {
         &self,
         _request: crate::llm::ChatRequest,
     ) -> Result<ChatResponse, crate::llm::LlmError> {
+        if let Some(first) = self.first.lock().unwrap().take() {
+            return Ok(first);
+        }
         self.entered.notify_one();
         tokio::time::timeout(DEADLINE, self.release.notified())
             .await
@@ -371,15 +385,48 @@ impl crate::llm::LlmClient for HeldCall {
     }
 }
 
-/// The drop's mark lands while the runner drives the run, in its model
-/// call. The runner says the run is driven and publishes nothing: the call
-/// may yet close its row keeping its event. Once the drive has ended (the
-/// call's `llm.response` went out, and the run found its row finished),
-/// nothing is left, and the row is ready.
+/// Put the run's first `llm.response` back on its call's row, by hand, as
+/// though its row had not let it go: the rows then keep an event. Returns
+/// that event.
+async fn the_first_response_kept_again(world: &World) -> Event {
+    let first = world
+        .sink
+        .events()
+        .into_iter()
+        .find(|event| matches!(event.payload, EventPayload::LlmResponse(_)))
+        .expect("the first call's llm.response went out");
+    let EventPayload::LlmResponse(response) = &first.payload else {
+        unreachable!()
+    };
+    let db = world.worker_db().await;
+    let kept = sqlx::query("UPDATE llm_dispatch SET response_event = ? WHERE request_id = ?")
+        .bind(serde_json::to_string(&first).unwrap())
+        .bind(response.call_id.to_string())
+        .execute(&db)
+        .await
+        .unwrap()
+        .rows_affected();
+    db.close().await;
+    assert_eq!(kept, 1, "the first call's row keeps its llm.response again");
+    first
+}
+
+/// The drop's mark lands while the runner drives the run, in its second
+/// model call, and the rows keep an event (the first call's `llm.response`,
+/// put back on its row by hand). The runner says the run is driven and
+/// publishes nothing, even what the rows keep: the call under way may yet
+/// close its row keeping its event. Once the drive has ended (that call's
+/// `llm.response` went out, and the run found its row finished), the
+/// runner publishes what the rows keep, and the row is ready.
 #[tokio::test]
 async fn a_run_the_runner_is_driving_is_not_ready_to_hand_off() {
     let world = a_world().await;
-    let model = HeldCall::new();
+    let model = HeldCall::after(tool_use(
+        super::lost_failure::TOOL,
+        "tc-0",
+        json!({}),
+        BILLED,
+    ));
     let run = world.runner.run(
         &world.agent,
         &model,
@@ -390,18 +437,22 @@ async fn a_run_the_runner_is_driving_is_not_ready_to_hand_off() {
     let during = async {
         model.entered().await;
         the_drop_is_folded(&world).await;
+        let kept = the_first_response_kept_again(&world).await;
         let before = world.sink.events().len();
         let answer = world.runner.before_hand_off(world.invocation_id()).await;
         let published = world.sink.events().len() - before;
         model.release.notify_one();
-        (answer, published)
+        (answer, published, kept)
     };
-    let (outcome, (answer, published)) = tokio::join!(run, during);
+    let (outcome, (answer, published, kept)) = tokio::join!(run, during);
     assert!(
         matches!(answer, Ok(HandOff::Driven)),
         "the run is driven: {answer:?}"
     );
-    assert_eq!(published, 0, "nothing published while it is");
+    assert_eq!(
+        published, 0,
+        "nothing published while it is, though the rows keep an event"
+    );
     assert!(
         matches!(outcome, Err(ExecutorError::FinishedElsewhere { .. })),
         "the run finds its row finished: {outcome:?}"
@@ -413,7 +464,11 @@ async fn a_run_the_runner_is_driving_is_not_ready_to_hand_off() {
         matches!(answer, Ok(HandOff::Ready)),
         "ready once its drive has ended: {answer:?}"
     );
-    assert_eq!(world.sink.events().len(), before, "nothing was left");
+    let published: Vec<Event> = world.sink.events().split_off(before);
+    let [out] = &published[..] else {
+        panic!("what the rows keep goes out once the drive has ended: {published:?}");
+    };
+    assert_same_event(out, &kept, "the very event the row keeps");
 }
 
 /// A row still in flight is not the sweeper's: what it keeps is for a
