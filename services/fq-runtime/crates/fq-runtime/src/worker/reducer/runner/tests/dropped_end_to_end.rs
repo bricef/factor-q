@@ -33,7 +33,12 @@
 //!    before the drop reaches the stream: the run's ending replaces the
 //!    drop's, and is after the request, "requested while running; it
 //!    reached its own ending first";
-//! 5. as 2, with the run's own `failed`: the run keeps its own failure.
+//! 5. as 2, with the run's own `failed`: the run keeps its own failure;
+//! 6. a live drop whose step's own `llm.response` publish then fails: the
+//!    sweeper publishes the event the call's row keeps before the archive
+//!    (issue 1199);
+//! 7. a drop another daemon handled, of a run whose drive ended at that
+//!    publish: the same, from the daemon whose fold marked the row.
 //!
 //! Each must leave an ownership row and an archive record that agree: the
 //! row's status is the record's phase, the record holds the run's state as
@@ -101,6 +106,14 @@ impl Model {
             ..Self::answering(answer)
         }
     }
+
+    /// Wait until the run is in its held call, failing the test past the
+    /// deadline rather than hanging it.
+    async fn entered(&self) {
+        tokio::time::timeout(DEADLINE, self.entered.notified())
+            .await
+            .expect("the run never reached its model call");
+    }
 }
 
 #[async_trait::async_trait]
@@ -111,7 +124,9 @@ impl crate::llm::LlmClient for Model {
     ) -> Result<ChatResponse, crate::llm::LlmError> {
         if self.held {
             self.entered.notify_one();
-            self.release.notified().await;
+            tokio::time::timeout(DEADLINE, self.release.notified())
+                .await
+                .expect("the test never released the held model call");
         }
         match self.answer {
             Answer::Done => Ok(canned("done", 10, 5)),
@@ -130,6 +145,16 @@ enum StagedDrop {
     Built(Box<Event>),
 }
 
+/// Where a publish's fault falls.
+#[derive(Clone, Copy)]
+enum Fault {
+    /// Before the broker: the event is lost.
+    Lost,
+    /// After it: the event is on the stream, and the publisher is told the
+    /// publish failed.
+    Landed,
+}
+
 /// The run's sink: the broker, with a drop staged before the run's own
 /// ending when the test stages one, and the ending's own time kept.
 struct Sink {
@@ -139,11 +164,30 @@ struct Sink {
     agent: AgentId,
     drop: Mutex<Option<StagedDrop>>,
     ending_at: Mutex<Option<i64>>,
+    /// The fault the run's first publish of an event of this type meets.
+    fault: Mutex<Option<(&'static str, Fault)>>,
 }
 
 impl Sink {
     fn stage(&self, drop: StagedDrop) {
         *self.drop.lock().unwrap() = Some(drop);
+    }
+
+    /// The run's first publish of an event of `event_type` fails as
+    /// `fault` says; the publishes after it go out.
+    fn fail_the_first(&self, event_type: &'static str, fault: Fault) {
+        *self.fault.lock().unwrap() = Some((event_type, fault));
+    }
+
+    /// The fault, when `event` is the one it falls at; it falls once.
+    fn fault_at(&self, event: &Event) -> Option<Fault> {
+        let mut armed = self.fault.lock().unwrap();
+        let (event_type, fault) = (*armed)?;
+        if event.payload.event_type() != event_type {
+            return None;
+        }
+        *armed = None;
+        Some(fault)
     }
 
     /// The event time of the run's own `completed` or `failed`.
@@ -192,7 +236,18 @@ impl EventSink for Sink {
                 // Staged: the drop is folded; the run's ending goes out.
             }
         }
-        EventBus::publish(&self.bus, event).await
+        match self.fault_at(event) {
+            None => EventBus::publish(&self.bus, event).await,
+            Some(Fault::Lost) => Err(BusError::Publish(
+                "test: the broker is unreachable".to_string(),
+            )),
+            Some(Fault::Landed) => {
+                EventBus::publish(&self.bus, event).await?;
+                Err(BusError::Publish(
+                    "test: the event landed and its acknowledgement was lost".to_string(),
+                ))
+            }
+        }
     }
 
     fn check_size(&self, event: &Event, body_len: usize) -> Result<(), BusError> {
@@ -232,7 +287,8 @@ async fn row_until(
 }
 
 /// The broker, the stores, and the parts of a daemon beside a runner. The
-/// archive sweeper is not spawned: the test runs its passes.
+/// archive sweeper is not spawned: the test runs its passes, beside the
+/// test's runner.
 struct World {
     bus: EventBus,
     control_plane: Arc<ControlPlaneStore>,
@@ -240,10 +296,9 @@ struct World {
     worker: Arc<WorkerStore>,
     worker_id: WorkerId,
     agent: Agent,
-    sweeper: ArchiveRetrySweeper,
     acks_started: bool,
     stops: Vec<oneshot::Sender<()>>,
-    _dir: tempfile::TempDir,
+    dir: tempfile::TempDir,
     _server: NatsServer,
 }
 
@@ -277,7 +332,6 @@ impl World {
             .budget(1.0)
             .build()
             .unwrap();
-        let sweeper = ArchiveRetrySweeper::new(bus.clone(), worker_id.clone(), worker.clone());
         let mut world = Self {
             bus,
             control_plane,
@@ -285,10 +339,9 @@ impl World {
             worker,
             worker_id,
             agent,
-            sweeper,
             acks_started: false,
             stops: Vec::new(),
-            _dir: dir,
+            dir,
             _server: server,
         };
         let name = format!("end-to-end-{}", Uuid::now_v7().simple());
@@ -340,12 +393,13 @@ impl World {
             agent: self.agent.id().clone(),
             drop: Mutex::new(None),
             ending_at: Mutex::new(None),
+            fault: Mutex::new(None),
         })
     }
 
     /// A runner publishing through `sink`, on this world's WAL and worker.
-    fn runner(&self, sink: Arc<Sink>) -> ReducerRunner<Harness> {
-        ReducerRunner::new(
+    fn runner(&self, sink: Arc<Sink>) -> Arc<ReducerRunner<Harness>> {
+        Arc::new(ReducerRunner::new(
             Arc::new(
                 ReducerContext::builder()
                     .tools(Arc::new(ToolRegistry::with_builtins()))
@@ -360,7 +414,7 @@ impl World {
                     .build(),
             ),
             Harness::new(),
-        )
+        ))
     }
 
     /// The operator's drop, as the command publishes it.
@@ -410,26 +464,14 @@ impl World {
     /// acknowledgement of an archive the pass published has deleted the
     /// row. An acknowledgement published before the consumer has
     /// subscribed is lost, as one is to a worker that is not listening,
-    /// and the next pass publishes the archive again.
-    async fn hand_off(&mut self, id: Uuid) {
-        if !self.acks_started {
-            let acks = ArchiveAckConsumer::new(
-                self.bus.clone(),
-                self.worker_id.clone(),
-                self.worker.clone(),
-            );
-            let stop = self.stop();
-            tokio::spawn(async move { acks.run(stop).await });
-            self.acks_started = true;
-        }
+    /// and the next pass publishes the archive again. The sweeper stands
+    /// beside `runner`, which drove the run.
+    async fn hand_off(&mut self, id: Uuid, runner: &Arc<ReducerRunner<Harness>>) {
+        self.start_acks();
         let deadline = tokio::time::Instant::now() + DEADLINE;
-        let mut warned = HashSet::new();
         loop {
             // Staged: one pass of the sweeper.
-            self.sweeper
-                .sweep_once(&mut warned)
-                .await
-                .expect("a pass of the sweeper");
+            self.pass(runner).await;
             let row = self
                 .worker
                 .get_invocation_state(&id.to_string())
@@ -444,6 +486,159 @@ impl World {
             );
             tokio::time::sleep(Duration::from_millis(50)).await;
         }
+    }
+
+    /// Start the worker's acknowledgement consumer, once: an archive the
+    /// control plane acknowledges from now on deletes the worker's row.
+    fn start_acks(&mut self) {
+        if self.acks_started {
+            return;
+        }
+        let acks = ArchiveAckConsumer::new(
+            self.bus.clone(),
+            self.worker_id.clone(),
+            self.worker.clone(),
+        );
+        let stop = self.stop();
+        tokio::spawn(async move { acks.run(stop).await });
+        self.acks_started = true;
+    }
+
+    /// One pass of the worker's archive sweeper, beside `runner`.
+    async fn pass(&self, runner: &Arc<ReducerRunner<Harness>>) {
+        ArchiveRetrySweeper::new(
+            self.bus.clone(),
+            self.worker_id.clone(),
+            self.worker.clone(),
+            runner.clone(),
+        )
+        .sweep_once(&mut HashSet::new())
+        .await
+        .expect("a pass of the sweeper");
+    }
+
+    /// Every event on the stream, in stream order, with its sequence.
+    async fn on_the_stream(&self) -> Vec<(u64, Event)> {
+        let stream = self
+            .bus
+            .jetstream()
+            .get_stream(STREAM_NAME)
+            .await
+            .expect("the event stream");
+        let mut consumer = stream
+            .create_consumer(async_nats::jetstream::consumer::pull::OrderedConfig {
+                filter_subject: "fq.agent.>".to_string(),
+                ..Default::default()
+            })
+            .await
+            .unwrap();
+        let pending = consumer.info().await.unwrap().num_pending;
+        let mut messages = consumer.messages().await.unwrap().take(pending as usize);
+        let mut events = Vec::new();
+        while let Some(message) = messages.next().await {
+            let message = message.unwrap();
+            let seq = message.info().unwrap().stream_sequence;
+            events.push((seq, Event::from_wire(&message.payload).unwrap()));
+        }
+        events
+    }
+
+    /// What the run's WAL rows say it cost: the sum of its calls' costs.
+    async fn cost_in_the_rows(&self, id: Uuid) -> f64 {
+        self.worker
+            .list_llm_dispatches_for_invocation(&id.to_string())
+            .await
+            .unwrap()
+            .iter()
+            .filter_map(|row| row.cost_usd)
+            .sum()
+    }
+
+    /// The `llm.response`s the run's rows keep, read as every consumer of
+    /// the log reads an event.
+    async fn kept_response(&self, id: Uuid) -> Vec<Event> {
+        self.worker
+            .unpublished_llm_responses(&id.to_string())
+            .await
+            .unwrap()
+            .into_iter()
+            .map(|(_, kept)| Event::from_wire(kept.as_bytes()).unwrap())
+            .collect()
+    }
+
+    /// The kept event is on the stream once, itself, before the run's
+    /// archive; the row has let its copy go; and the projection folded from
+    /// the whole stream counts the call once, at `billed`, which is what
+    /// `fq costs` reads.
+    async fn assert_out_once_before_the_archive(&self, id: Uuid, kept: &Event, billed: f64) {
+        let stream: Vec<Event> = self
+            .on_the_stream()
+            .await
+            .into_iter()
+            .map(|(_, event)| event)
+            .collect();
+        let copies: Vec<usize> = stream
+            .iter()
+            .enumerate()
+            .filter(|(_, event)| event.envelope.event_id == kept.envelope.event_id)
+            .map(|(at, _)| at)
+            .collect();
+        let [at] = copies[..] else {
+            panic!(
+                "the {} the run's row kept is on the stream once, found {} copies: {:?}",
+                kept.payload.event_type(),
+                copies.len(),
+                stream
+                    .iter()
+                    .map(|event| event.payload.event_type())
+                    .collect::<Vec<_>>()
+            );
+        };
+        assert_eq!(
+            serde_json::to_value(&stream[at]).unwrap(),
+            serde_json::to_value(kept).unwrap(),
+            "the copy on the stream is the event the row kept, itself"
+        );
+        let archived = stream
+            .iter()
+            .position(|event| matches!(event.payload, EventPayload::InvocationArchived(_)))
+            .expect("the run's archive is on the stream");
+        assert!(
+            at < archived,
+            "the kept event goes out before the run's archive"
+        );
+        assert!(
+            self.kept_response(id).await.is_empty(),
+            "the row lets its copy go"
+        );
+
+        let projection = ProjectionStore::open(&self.dir.path().join("folded.db"))
+            .await
+            .unwrap();
+        for (seq, event) in self.on_the_stream().await {
+            projection.insert_event(&event, Some(seq)).await.unwrap();
+        }
+        let run = projection
+            .cost_of_invocation(&id.to_string())
+            .await
+            .unwrap()
+            .expect("the run's cost is on record");
+        assert!(
+            (run.total_cost - billed).abs() < 1e-12 && run.event_count == 1,
+            "the projection counts the call once, at {billed}: {run:?}"
+        );
+        let agents = projection
+            .cost_summary(Some(self.agent.id().as_str()), None)
+            .await
+            .unwrap();
+        let [agent] = &agents[..] else {
+            panic!("one agent's costs: {agents:?}");
+        };
+        assert!(
+            (agent.total_cost - billed).abs() < 1e-12,
+            "fq costs reads {} for the agent, billed {billed}",
+            agent.total_cost
+        );
     }
 
     /// The archive record: its phase and the state it holds.
@@ -559,7 +754,7 @@ async fn a_drop_whose_mark_lands_first_is_archived_with_the_runs_state() {
     let model = Model::held(Answer::Done);
     let id = Uuid::now_v7();
     let (outcome, worker_row) = tokio::join!(run(&runner, &world.agent, &model, id), async {
-        model.entered.notified().await;
+        model.entered().await;
         // Staged: the run is in its model call.
         world.drop_it(id).await;
         let marked = world.finished_worker_row(id).await;
@@ -576,7 +771,7 @@ async fn a_drop_whose_mark_lands_first_is_archived_with_the_runs_state() {
         matches!(outcome, Err(ExecutorError::FinishedElsewhere { .. })),
         "the run stops without an ending of its own: {outcome:?}"
     );
-    world.hand_off(id).await;
+    world.hand_off(id, &runner).await;
 
     let row = world
         .row_until(id, "archived", |row| {
@@ -625,7 +820,7 @@ async fn a_run_with_a_drop_before_its_ending(
         })
         .await;
     let worker_row = world.finished_worker_row(id).await;
-    world.hand_off(id).await;
+    world.hand_off(id, &runner).await;
     let row = world
         .row_until(id, "the run's own ending, archived", |row| {
             is_the_runs_own_archived(row, status)
@@ -692,7 +887,7 @@ async fn a_drop_folded_after_the_runs_ending_only_records_its_request() {
         })
         .await;
     assert_eq!(before.termination, None, "no request yet");
-    world.hand_off(id).await;
+    world.hand_off(id, &runner).await;
     // Staged: the run is ended, archived and handed off.
     world.drop_it(id).await;
 
@@ -742,7 +937,7 @@ async fn a_drop_requested_while_the_run_runs_gives_way_to_an_ending_after_it() {
     let id = Uuid::now_v7();
     let runner = world.runner(sink.clone());
     let (outcome, requested_at) = tokio::join!(run(&runner, &world.agent, &model, id), async {
-        model.entered.notified().await;
+        model.entered().await;
         // Staged: the run is in its model call; the drop is requested.
         let drop = a_drop_built_now(world.agent.id(), id);
         let requested_at = drop.envelope.timestamp.timestamp_millis();
@@ -761,7 +956,7 @@ async fn a_drop_requested_while_the_run_runs_gives_way_to_an_ending_after_it() {
         })
         .await;
     let worker_row = world.finished_worker_row(id).await;
-    world.hand_off(id).await;
+    world.hand_off(id, &runner).await;
 
     let row = world
         .row_until(id, "the run's own ending, archived", |row| {
@@ -825,4 +1020,130 @@ async fn a_drop_folded_before_the_runs_own_failure_gives_way_to_it() {
         "the run had already failed when the termination was requested: {row:?}"
     );
     assert_eq!((who, why), (Some(WHO), Some(WHY)));
+}
+
+/// A run whose drive ended at its call's `llm.response`, to `fault`: the
+/// run is in flight, and the call's row keeps the event. Returns the runner
+/// and the kept event.
+async fn a_run_stopped_at_its_response(
+    world: &World,
+    id: Uuid,
+    fault: Fault,
+) -> (Arc<ReducerRunner<Harness>>, Event) {
+    let sink = world.sink();
+    sink.fail_the_first("llm_response", fault);
+    let runner = world.runner(sink);
+    let outcome = run(&runner, &world.agent, &Model::answering(Answer::Done), id).await;
+    assert!(
+        matches!(outcome, Err(ExecutorError::Bus(_))),
+        "the fault at the call's llm.response ends the run's drive: {outcome:?}"
+    );
+    let row = world
+        .worker
+        .get_invocation_state(&id.to_string())
+        .await
+        .unwrap();
+    assert!(
+        row.is_some_and(|row| row.terminal_at.is_none()),
+        "the run is left in flight"
+    );
+    let kept = world.kept_response(id).await;
+    let [kept] = &kept[..] else {
+        panic!("the call's row keeps its llm.response: {kept:?}");
+    };
+    (runner, kept.clone())
+}
+
+/// **6. A live drop whose step's own publish then fails** (issue 1199).
+/// The run is in its model call when the drop is folded and marks its row.
+/// The archive sweeper passes while the call is still under way, with the
+/// worker's acknowledgement consumer listening. The call then answers,
+/// billed, and closes its row keeping its `llm.response`, whose publish
+/// fails: the fault ends the run's drive, and nothing resumes a finished
+/// row. The sweeper publishes the kept event, the very one, before the
+/// run's archive; the stream holds it once, and the projection folded from
+/// the stream counts the call once. Had the sweeper handed the row off
+/// while the call was under way, the archive's acknowledgement would have
+/// deleted the row before the call's row kept anything.
+#[tokio::test]
+async fn a_live_drops_lost_response_reaches_the_stream_once_before_its_archive() {
+    let mut world = World::new().await;
+    let sink = world.sink();
+    sink.fail_the_first("llm_response", Fault::Lost);
+    let runner = world.runner(sink);
+    let model = Model::held(Answer::Done);
+    let id = Uuid::now_v7();
+    world.start_acks();
+    let (outcome, ()) = tokio::join!(run(&runner, &world.agent, &model, id), async {
+        model.entered().await;
+        // Staged: the run is in its model call.
+        world.drop_it(id).await;
+        world.finished_worker_row(id).await;
+        // Staged: the drop's mark is on the row, and the call is under way.
+        world.pass(&runner).await;
+        model.release.notify_one();
+    });
+    assert!(
+        matches!(outcome, Err(ExecutorError::Bus(_))),
+        "the fault at the call's llm.response ends the run's drive: {outcome:?}"
+    );
+    let kept = world.kept_response(id).await;
+    let [kept] = &kept[..] else {
+        panic!("the call's row keeps its llm.response: {kept:?}");
+    };
+    let billed = world.cost_in_the_rows(id).await;
+    assert!(billed > 0.0, "the call was billed");
+
+    world.hand_off(id, &runner).await;
+
+    world
+        .assert_out_once_before_the_archive(id, kept, billed)
+        .await;
+}
+
+/// **7. A drop another daemon handled** (issue 1199). The run's drive ended
+/// at its call's `llm.response`, to a bus fault, so the run is in flight
+/// with the event kept on the call's row and the call's cost on no event.
+/// The drop comes from a daemon that holds no row of the run: it publishes
+/// nothing first, since `before_drop` finds no row there, and its event is
+/// `drop_invocation`'s, as here. This daemon's fold marks the row finished,
+/// and its sweeper publishes the kept event, the very one, before the
+/// run's archive. The stream holds it once, and the projection counts the
+/// call once.
+#[tokio::test]
+async fn a_drop_another_daemon_handled_leaves_the_kept_response_to_this_daemons_sweeper() {
+    let mut world = World::new().await;
+    let id = Uuid::now_v7();
+    let (runner, kept) = a_run_stopped_at_its_response(&world, id, Fault::Lost).await;
+    let billed = world.cost_in_the_rows(id).await;
+    world.drop_it(id).await;
+    world.finished_worker_row(id).await;
+
+    world.hand_off(id, &runner).await;
+
+    world
+        .assert_out_once_before_the_archive(id, &kept, billed)
+        .await;
+}
+
+/// **7, the event had landed.** As in (7), but the call's `llm.response`
+/// reached the broker and the run's drive ended on its lost
+/// acknowledgement, so the row still keeps it. The sweeper cannot tell this
+/// from a lost publish, and publishes it again: the very event, under its
+/// `event_id`, which the broker drops as a duplicate inside its window. The
+/// stream holds it once, and the projection counts the call once.
+#[tokio::test]
+async fn a_kept_response_that_had_landed_is_on_the_stream_once_after_the_hand_off() {
+    let mut world = World::new().await;
+    let id = Uuid::now_v7();
+    let (runner, kept) = a_run_stopped_at_its_response(&world, id, Fault::Landed).await;
+    let billed = world.cost_in_the_rows(id).await;
+    world.drop_it(id).await;
+    world.finished_worker_row(id).await;
+
+    world.hand_off(id, &runner).await;
+
+    world
+        .assert_out_once_before_the_archive(id, &kept, billed)
+        .await;
 }

@@ -825,6 +825,7 @@ async fn a_failed_lost_after_the_mark_is_republished_by_the_sweeper() {
         world.recording.clone() as Arc<dyn EventSink>,
         test_worker_id(),
         world.store.clone(),
+        world.runner.clone(),
     );
     sweeper
         .sweep_once(&mut std::collections::HashSet::new())

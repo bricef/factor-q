@@ -93,7 +93,7 @@ fn model() -> FixtureClient {
 /// One run's runner, store and agent, publishing through a recording sink,
 /// and the one tool its agent may call.
 pub(super) struct World {
-    pub(super) runner: ReducerRunner<Harness>,
+    pub(super) runner: Arc<ReducerRunner<Harness>>,
     pub(super) store: Arc<WorkerStore>,
     pub(super) sink: Arc<RecordingSink>,
     pub(super) agent: Agent,
@@ -113,7 +113,7 @@ pub(super) async fn a_world() -> World {
     tool.push_output(ToolResult::ok("the tool ran"));
     let mut tools = ToolRegistry::new();
     tools.register_fixture(tool.clone());
-    let runner = ReducerRunner::new(
+    let runner = Arc::new(ReducerRunner::new(
         Arc::new(ReducerContext::builder().tools(Arc::new(tools)).build()),
         Arc::new(
             RunnerConfig::builder()
@@ -124,7 +124,7 @@ pub(super) async fn a_world() -> World {
                 .build(),
         ),
         Harness::new(),
-    );
+    ));
     let agent = Agent::builder()
         .id(unique_agent_id("lost-failure"))
         .model("claude-haiku")

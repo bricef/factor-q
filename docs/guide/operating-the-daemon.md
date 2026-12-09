@@ -568,6 +568,25 @@ driving it, since a live run finishes the step it is on after the drop.
 Those totals are a copy for whoever reads the run's ending; `fq costs`
 sums the calls' own events, as it always has.
 
+A `--live` drop, and a drop made on a daemon that does not hold the
+run's rows, publish nothing first, so the daemon that holds the rows
+finishes the job ([#1199](https://github.com/bricef/factor-q/issues/1199)).
+When the drop is folded there, the run's row is marked finished, and its
+archive sweeper publishes whatever event the rows still keep, the same
+event under the same id, before it hands the run's archive off. That
+covers a live run whose step, finishing after the drop, could not publish
+its call's `llm.response` or `llm.failure`, and a run whose daemon had
+stopped or lost the broker at that publish before another daemon dropped
+it. The sweeper waits while the daemon is still driving the run, so the
+run's archive is acknowledged only once the step it was on has ended;
+until then `fq invocation list` shows the dropped run's archive
+`pending`. The wait is not a control-plane problem, so it raises no
+"archive hand-off unacknowledged" warning, however long the step takes;
+`archive_warn_after_ms` counts from the end of the wait. If the broker
+is down when the sweeper publishes, it tries
+again on its next pass, every `archive_retry_interval_ms`, and hands
+the archive off only once the kept event is out.
+
 Until the archive lands, the drop's ending is provisional. If the run
 reached its own ending first, whichever the control plane folds first,
 its `completed` or `failed`, or an archive saying `completed`, replaces

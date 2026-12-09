@@ -16,6 +16,7 @@ use crate::events::{
 };
 use crate::test_support::sim::RecordingSink;
 use crate::worker::WorkerId;
+use crate::worker::archive_retry::NoRunner;
 use crate::worker::store::{WorkerStore, terminal_outcome};
 
 const AGENT: &str = "held-ending-agent";
@@ -48,6 +49,7 @@ impl Fixture {
             Arc::clone(&self.sink) as Arc<dyn EventSink>,
             WorkerId::new(WORKER).unwrap(),
             Arc::clone(&self.store),
+            Arc::new(NoRunner),
         )
     }
 

@@ -66,6 +66,10 @@ mod dropped_kept;
 // without its parts, carrying its cost, before the run ends (issue 1017).
 mod refused_response;
 
+// What the archive sweeper publishes before it hands off the row of a run
+// someone else finished, on the harness of the lost failure (issue 1199).
+mod handed_off;
+
 /// Issue #9 precedence, checked at the boundary the runner uses to
 /// fill `AgentConfig.max_iterations`: per-agent override (if the
 /// definition sets one) wins; otherwise the daemon config default

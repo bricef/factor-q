@@ -194,6 +194,7 @@ impl World {
             sink,
             WorkerId::new("held-ending-worker").unwrap(),
             self.worker_store.clone(),
+            Arc::new(NoRunner),
         );
         sweeper
             .sweep_once(&mut HashSet::new())
