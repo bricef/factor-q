@@ -40,18 +40,35 @@ REGISTRY = "registry.test/factor-q"
 IMAGES = ["fq-runtime", "fq-dogfood", "github-watcher", "fq-cron", "fq-dashboard", "fq-ops"]
 STAGED = ["fq", "fqd", "fq-dashboard", "github-watcher", "fq-cron"]
 
-# A `docker` that answers what docker-publish asks: every image exists,
-# fq-ops reports the commit in FAKE_OPS_SHA, and tag/push succeed. Every
-# call is appended to $FAKE_DOCKER_LOG as one JSON list.
+# A `docker` that answers what docker-publish asks: every local image
+# exists, fq-ops reports the commit in FAKE_OPS_SHA, and tag/push succeed.
+# The registry holds what $FAKE_REMOTE (a JSON map, ref → the image's
+# --version line) says it holds: `manifest inspect` finds those refs and
+# says "no such manifest" for any other, unless FAKE_MANIFEST=fail makes
+# it fail as a registry that cannot be asked does. Every call is appended
+# to $FAKE_DOCKER_LOG as one JSON list.
 FAKE_DOCKER = """#!/usr/bin/env python3
 import json, os, sys
 with open(os.environ["FAKE_DOCKER_LOG"], "a") as f:
     f.write(json.dumps(sys.argv[1:]) + "\\n")
 args = sys.argv[1:]
+remote = json.loads(os.environ.get("FAKE_REMOTE") or "{}")
 if args[:2] == ["image", "inspect"]:
     sys.exit(0)
+if args[:2] == ["manifest", "inspect"]:
+    if os.environ.get("FAKE_MANIFEST") == "fail":
+        sys.stderr.write("unauthorized: authentication required\\n")
+        sys.exit(1)
+    if args[-1] in remote:
+        print("{}")
+        sys.exit(0)
+    sys.stderr.write("no such manifest: " + args[-1] + "\\n")
+    sys.exit(1)
+if args[:1] == ["pull"]:
+    sys.exit(0 if args[-1] in remote else 1)
 if args[:1] == ["run"] and args[-1] == "--version":
-    print("fq-ops " + os.environ["FAKE_OPS_SHA"])
+    ref = args[-2]
+    print(remote[ref] if ref in remote else "fq-ops " + os.environ["FAKE_OPS_SHA"])
     sys.exit(0)
 if args[:1] in (["tag"], ["push"]):
     sys.exit(0)
@@ -88,11 +105,13 @@ class ReleaseImagesTest(unittest.TestCase):
         self.log = self.tmp / "docker.log"
         self.log.touch()
 
-    def just(self, *args, ops_sha=None):
+    def just(self, *args, ops_sha=None, remote=None, manifest=None):
         env = {**os.environ,
                "PATH": f"{self.bin}{os.pathsep}{os.environ['PATH']}",
                "FAKE_DOCKER_LOG": str(self.log),
                "FAKE_OPS_SHA": ops_sha or self.sha,
+               "FAKE_REMOTE": json.dumps(remote or {}),
+               "FAKE_MANIFEST": manifest or "",
                "FQ_DOCKER_REGISTRY": REGISTRY}
         run = subprocess.run(["just", "--justfile", str(ROOT / "justfile"),
                               "--working-directory", str(self.work), *args],
@@ -157,6 +176,38 @@ class ReleaseImagesTest(unittest.TestCase):
         self.assertEqual(status, 0, output)
         want = sorted(f"{REGISTRY}/{name}:{tag}" for name in IMAGES for tag in (self.sha, "main-latest"))
         self.assertEqual(self.pushed(), want)
+
+    # A release tag already in the registry names one commit for good: a
+    # re-run of the same release may push it again, a release cut from
+    # another commit may not take it over (#1211's review). The registry
+    # is asked about fq-runtime, the first image every publish pushes.
+    def test_a_release_tag_already_on_another_commit_is_refused(self):
+        self.stage_fq(f"fq {VERSION} ({self.sha} {TARGET})")
+        there = {f"{REGISTRY}/fq-runtime:v{VERSION}": f"fqd {VERSION} (0123456789ab {TARGET})"}
+        status, output = self.just("docker-publish", self.sha, f"v{VERSION}", remote=there)
+        self.assertNotEqual(status, 0, output)
+        self.assertIn("0123456789ab", output, "the refusal does not name the commit the tag holds")
+        self.assertEqual(self.pushed(), [], "a release tag was moved to another commit")
+
+    def test_a_release_tag_already_on_this_commit_is_pushed_again(self):
+        self.stage_fq(f"fq {VERSION} ({self.sha} {TARGET})")
+        there = {f"{REGISTRY}/fq-runtime:v{VERSION}": f"fqd {VERSION} ({self.sha} {TARGET})"}
+        status, output = self.just("docker-publish", self.sha, f"v{VERSION}", remote=there)
+        self.assertEqual(status, 0, output)
+        self.assertEqual(len(self.pushed()), 2 * len(IMAGES))
+
+    def test_a_registry_that_cannot_say_whether_the_tag_exists_is_refused(self):
+        self.stage_fq(f"fq {VERSION} ({self.sha} {TARGET})")
+        status, output = self.just("docker-publish", self.sha, f"v{VERSION}", manifest="fail")
+        self.assertNotEqual(status, 0, output)
+        self.assertEqual(self.pushed(), [])
+
+    def test_main_latest_moves_whatever_commit_it_named(self):
+        self.stage_fq(f"fq {VERSION} ({self.sha} {TARGET})")
+        there = {f"{REGISTRY}/fq-runtime:main-latest": f"fqd {VERSION} (0123456789ab {TARGET})"}
+        status, output = self.just("docker-publish", self.sha, remote=there)
+        self.assertEqual(status, 0, output)
+        self.assertEqual(len(self.pushed()), 2 * len(IMAGES))
 
     def test_binaries_from_another_commit_are_refused(self):
         self.stage_fq(f"fq {VERSION} (0123456789ab {TARGET})")
