@@ -4,9 +4,11 @@ on:
   push:
     tags: ["v*.*.*"]
 
-# Needs write access to create the release and upload its assets.
-permissions:
-  contents: write
+# No grant at workflow level: each job names its own, and a job that names
+# none gets none (#1190). Only `publish` can write to the repository, to
+# create the release; the build, which runs every dependency's build script
+# and third-party actions, can only read it.
+permissions: {}
 
 # Like ci.yml, every job drives its work through a `just` target so the
 # release path stays isomorphic with local dev. Only toolchain/runner
@@ -16,6 +18,9 @@ jobs:
   check-version:
     name: Tag matches Cargo version
     runs-on: ubuntu-latest
+    # Read the repository, for the checkout.
+    permissions:
+      contents: read
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: extractions/setup-just@53165ef7e734c5c07cb06b3c8e7b647c5aa16db3 # v4.0.0
@@ -35,6 +40,10 @@ jobs:
           - target: aarch64-apple-darwin
             runner: macos-latest
     runs-on: ${{ matrix.runner }}
+    # Read the repository, for the checkout. Uploading this run's artifacts
+    # needs no token scope.
+    permissions:
+      contents: read
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       # Keep in lockstep with rust-toolchain.toml (#102).
@@ -69,10 +78,10 @@ jobs:
     name: Attest build provenance
     needs: build
     runs-on: ubuntu-latest
-    # Replaces the workflow-level grant for this job. id-token mints the
-    # OIDC token Sigstore signs with; attestations stores the attestation
-    # on this repository. Nothing else: the job checks nothing out, and
-    # downloading this run's artifacts needs no token scope.
+    # id-token mints the OIDC token Sigstore signs with; attestations
+    # stores the attestation on this repository. Nothing else: the job
+    # checks nothing out, and downloading this run's artifacts needs no
+    # token scope.
     permissions:
       id-token: write
       attestations: write
@@ -90,6 +99,10 @@ jobs:
     name: Publish draft release
     needs: [build, attest]
     runs-on: ubuntu-latest
+    # The one write in the workflow: `gh release create` makes the draft
+    # release and uploads its assets.
+    permissions:
+      contents: write
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: extractions/setup-just@53165ef7e734c5c07cb06b3c8e7b647c5aa16db3 # v4.0.0
