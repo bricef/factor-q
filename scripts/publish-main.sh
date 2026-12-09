@@ -83,7 +83,7 @@ done <<< "$drafts"
 trap 'gh release delete "$draft" --yes >/dev/null 2>&1 || true' EXIT
 gh release create "$draft" --draft --prerelease --target "$sha" \
     --title "main @ $sha" \
-    --notes "Rolling deploy artifacts from main @ $sha — not a versioned release. Fetched by ops/dogfood/deploy.sh; use the tagged releases for versioned installs." \
+    --notes "Rolling build of main @ $sha, not a versioned release: every binary in one tarball, for a host that does not run containers. The dogfood host does not fetch it: ops/dogfood/deploy.sh pulls the container images of the same build, tagged ${sha:0:12} and main-latest. Use the tagged releases for versioned installs." \
     ./dist/*
 
 # 3. Swap.
