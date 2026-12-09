@@ -50,8 +50,12 @@ jobs:
       - uses: dtolnay/rust-toolchain@1961bfc0c4a8bf07e0a0c98e1e2459c642ea70a0 # 1.95.0
         with:
           targets: ${{ matrix.target }}
-      # Unified workspace at the repo root (#194) — rust-cache's default.
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      # No dependency cache (#1190). A tag's run can restore any cache the
+      # default branch's runs wrote, and every CI run on main writes
+      # rust-cache's, so restoring one here would let whatever an ordinary
+      # run left in target/ feed a release (zizmor's cache-poisoning). A
+      # release compiles from the lockfile alone, and takes the minutes
+      # that costs.
       - uses: extractions/setup-just@53165ef7e734c5c07cb06b3c8e7b647c5aa16db3 # v4.0.0
       # musl needs its C toolchain for the bundled SQLite.
       - if: contains(matrix.target, 'linux-musl')
