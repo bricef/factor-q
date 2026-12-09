@@ -261,6 +261,24 @@ not a label. It is what a host deploys and rolls back to. `main-latest` moves
 with every merge and only ever names the newest build, like the tarball
 channel of the same name; nothing should pin to it.
 
+A tagged release publishes the same six images
+([`release.yml`](../../.github/workflows/release.yml),
+[#1183](https://github.com/bricef/factor-q/issues/1183)), under its tag
+and its commit, and never `main-latest`:
+
+```text
+ghcr.io/bricef/fq-dogfood:v0.1.0      ghcr.io/bricef/fq-dogfood:<sha>      (and the other five)
+```
+
+They are built from the release's own x86_64 musl bundle (`just
+docker-stage-bundle`, then `just docker-images <sha>`), so a release's
+image and its tarball carry the identical binaries. `just docker-publish
+<sha> v0.1.0` refuses the release tag unless `fq --version` reports
+version `0.1.0`. When the tagged commit was a merge to `main`, its commit
+tag was pushed by `main-artifacts.yml` first; the release pushes it again.
+Both builds come from that commit and lockfile, so either is that
+commit's build.
+
 Pulling needs a registry login with `read:packages` if the packages are
 private (`docker login ghcr.io`); the first publish of a package under a
 personal account creates it private, and its visibility is set once in

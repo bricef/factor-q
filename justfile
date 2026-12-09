@@ -410,7 +410,9 @@ ci:
 #
 # The images are built from the binaries `build-release` / `build-watcher` /
 # `build-cron` already produced — never compiled in-image — so the tarball
-# channel and every image carry the identical binary for a commit. Root build
+# channel and every image carry the identical binary for a commit. A tagged
+# release stages them from its own bundle instead (`docker-stage-bundle`,
+# release.yml), which holds the same binaries. Root build
 # context (`.dockerignore` admits `dist/bin/` and nothing else built); the
 # Dockerfile stays with its service and holds every target.
 
@@ -431,7 +433,41 @@ docker-stage target:
     done
     echo "staged $(ls dist/bin | tr '\n' ' ')into dist/bin/"
 
-# Every image target, tagged factor-q/<name>:<tag> (default `latest`).
+# A tagged release builds its images from its own bundle (#1183), so the
+# image and the tarball carry the identical binary (#587): this checks the
+# bundle `package` left in dist/ (or the release job downloaded there)
+# against its .sha256 and unpacks the five binaries the images hold into
+# dist/bin/. Nothing is staged unless all five are there.
+# Stage dist/bin/ from the target's release bundle in dist/.
+docker-stage-bundle target:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    version="$(grep -m1 '^version = ' Cargo.toml | sed 's/.*"\(.*\)".*/\1/')"
+    name="factor-q-${version}-{{target}}.tar.gz"
+    if [ ! -f "dist/$name" ] || [ ! -f "dist/$name.sha256" ]; then
+        echo "no dist/$name and its .sha256 — run 'just package {{target}}', or download the release's bundle into dist/" >&2
+        exit 1
+    fi
+    if command -v sha256sum >/dev/null 2>&1; then
+        (cd dist && sha256sum --check --quiet "$name.sha256")
+    else
+        (cd dist && shasum -a 256 --check --quiet "$name.sha256")
+    fi
+    tmp="$(mktemp -d)"
+    trap 'rm -rf "$tmp"' EXIT
+    tar -xzf "dist/$name" -C "$tmp"
+    for b in fq fqd fq-dashboard github-watcher fq-cron; do
+        [ -x "$tmp/$b" ] || { echo "dist/$name holds no $b — nothing staged" >&2; exit 1; }
+    done
+    mkdir -p dist/bin
+    for b in fq fqd fq-dashboard github-watcher fq-cron; do cp "$tmp/$b" dist/bin/; done
+    echo "staged $(ls dist/bin | tr '\n' ' ')into dist/bin/ from dist/$name"
+
+# Stage a target's built binaries, then build every image from them.
+docker-build target tag="latest": (docker-stage target) (docker-images tag)
+
+# Every image target, tagged factor-q/<name>:<tag> (default `latest`), from
+# dist/bin/ as `docker-stage` or `docker-stage-bundle` left it.
 # `minimal` is the daemon held to the bare envelope; `dogfood` is minimal's
 # binaries plus the fleet's toolchain; the adapters and the dashboard are
 # one static binary each; `ops` is the stack's own operations scripts and
@@ -439,7 +475,7 @@ docker-stage target:
 # build-arg the way build.rs stamps it into the binaries (-dirty and all),
 # and `fq-ops --version` reports it for the same coherence check.
 # Build every container image from the staged binaries.
-docker-build target tag="latest": (docker-stage target)
+docker-images tag="latest":
     docker build --target minimal   -t factor-q/fq-runtime:{{tag}}      -f services/fq-runtime/Dockerfile .
     docker build --target dogfood   -t factor-q/fq-dogfood:{{tag}}      -f services/fq-runtime/Dockerfile .
     docker build --target watcher   -t factor-q/github-watcher:{{tag}}  -f services/fq-runtime/Dockerfile .
@@ -470,31 +506,43 @@ docker-check tag="latest":
 # Where `docker-publish` pushes: <registry>/<image>:<tag>. The default is
 # the repository's own container registry; override for a fork or a mirror.
 docker_registry := env("FQ_DOCKER_REGISTRY", "ghcr.io/bricef")
-# Every image `docker-build` produces, by name; publish iterates this list.
+# Every image `docker-images` produces, by name; publish iterates this list.
 docker_images := "fq-runtime fq-dogfood github-watcher fq-cron fq-dashboard fq-ops"
 
 # Publish every built image to the registry under two tags: the twelve-hex
-# commit the binaries inside it report, and the moving `main-latest`, the
-# image-side twin of the tarball channel. The commit tag is what a host
-# deploys and rolls back to; `main-latest` only names the newest build.
+# commit the binaries inside it report, and a name. Main's name is the
+# moving `main-latest`, the image-side twin of the tarball channel; a
+# tagged release's is its tag, vX.Y.Z (#1183). The commit tag is what a
+# host deploys and rolls back to; `main-latest` only names the newest build.
 #
-# The tag is checked, not trusted: it must be the checkout's HEAD, and it
-# must be the commit `dist/bin/fq --version` was stamped with, with no
-# `-dirty` suffix — the same coherence check ops/dogfood/deploy.sh applies
-# to a bundle, moved to the publishing side so a mismatch never reaches
-# the registry. Run `docker-build <target> <sha>` and `docker-check <sha>`
-# first; this pushes what they built and proved.
-# Push every image as <registry>/<name>:<sha> and :main-latest.
-docker-publish sha:
+# The tags are checked, not trusted: the commit must be the checkout's
+# HEAD, and it must be the commit `dist/bin/fq --version` was stamped with,
+# with no `-dirty` suffix — the same coherence check ops/dogfood/deploy.sh
+# applies to a bundle, moved to the publishing side so a mismatch never
+# reaches the registry. A release tag must be the version `dist/bin/fq`
+# reports. Run `docker-build <target> <sha>` (or `docker-stage-bundle` and
+# `docker-images <sha>`) and `docker-check <sha>` first; this pushes what
+# they built and proved.
+# Push every image as <registry>/<name>:<sha> and :<alias> (main-latest or vX.Y.Z).
+docker-publish sha alias="main-latest":
     #!/usr/bin/env bash
     set -euo pipefail
     sha="{{sha}}"
+    alias="{{alias}}"
     [[ "$sha" =~ ^[0-9a-f]{12}$ ]] || { echo "docker-publish: tag must be the twelve-hex commit, got '$sha'" >&2; exit 1; }
     head="$(git rev-parse --short=12 HEAD)"
     [ "$sha" = "$head" ] || { echo "docker-publish: tag $sha is not HEAD ($head) — publish only what this checkout built" >&2; exit 1; }
     [ -x dist/bin/fq ] || { echo "docker-publish: no dist/bin/fq — run 'just docker-build <target> $sha' first" >&2; exit 1; }
-    stamped="$(dist/bin/fq --version | sed -nE 's/.*\(([0-9a-f]+(-dirty)?) .*/\1/p')"
+    reported="$(dist/bin/fq --version)"
+    stamped="$(printf '%s' "$reported" | sed -nE 's/.*\(([0-9a-f]+(-dirty)?) .*/\1/p')"
     [ "$stamped" = "$sha" ] || { echo "docker-publish: dist/bin/fq reports '$stamped', not $sha — stale staging or a dirty build; refusing" >&2; exit 1; }
+    case "$alias" in
+        main-latest) ;;
+        v[0-9]*)
+            version="$(printf '%s' "$reported" | awk '{print $2}')"
+            [ "$alias" = "v$version" ] || { echo "docker-publish: dist/bin/fq reports version '$version', not ${alias#v} — refusing to tag it $alias" >&2; exit 1; } ;;
+        *) echo "docker-publish: the second tag is main-latest or a release's vX.Y.Z, not '$alias'" >&2; exit 1 ;;
+    esac
     # The ops image carries no binary; its stamp is the build-arg
     # docker-build passed, and the same rule applies to it.
     docker image inspect "factor-q/fq-ops:${sha}" >/dev/null 2>&1 || { echo "docker-publish: factor-q/fq-ops:${sha} not built — run 'just docker-build <target> $sha' first" >&2; exit 1; }
@@ -503,7 +551,7 @@ docker-publish sha:
     for name in {{docker_images}}; do
         local_ref="factor-q/${name}:${sha}"
         docker image inspect "$local_ref" >/dev/null 2>&1 || { echo "docker-publish: $local_ref not built — run 'just docker-build <target> $sha' first" >&2; exit 1; }
-        for tag in "$sha" main-latest; do
+        for tag in "$sha" "$alias"; do
             ref="{{docker_registry}}/${name}:${tag}"
             docker tag "$local_ref" "$ref"
             docker push --quiet "$ref"
@@ -690,6 +738,14 @@ test-publish-main:
 # Run the release bundle and install.sh tests.
 test-release-bundle:
     python3 -m unittest discover -s scripts/tests -p 'test_release_bundle.py'
+
+# `docker-stage-bundle` and `docker-publish`, the two recipes a release's
+# images go through, run against a scratch working directory with a fake
+# `docker` that records what it is asked: no daemon, no registry. Stdlib
+# unittest, a phase of `just quality`.
+# Run the release images' recipe tests.
+test-release-images:
+    python3 -m unittest discover -s scripts/tests -p 'test_release_images.py'
 
 # === Code quality ===
 
@@ -1000,6 +1056,7 @@ quality:
     run_phase "test-audit-main-issue" just test-audit-main-issue
     run_phase "test-publish-main" just test-publish-main
     run_phase "test-release-bundle" just test-release-bundle
+    run_phase "test-release-images" just test-release-images
     run_phase "lint-sizes"   just lint-sizes
     run_phase "lint-fmt"     just lint-fmt
     run_phase "lint-clippy"  just lint-clippy
