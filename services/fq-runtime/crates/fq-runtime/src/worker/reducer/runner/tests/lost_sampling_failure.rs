@@ -590,3 +590,70 @@ async fn only_a_server_requests_failure_is_let_go_once_out_and_owed_when_lost() 
         }
     }
 }
+
+/// The operator drops the run instead of resuming it, the other way out of
+/// the ambiguous tool call (issue 1169). The drop publishes the sampling
+/// call's kept `llm.failure` before it goes out, through `publish_owed`, as
+/// the resume does: the very event, once. The row lets it go, so a second
+/// drop publishes it no more, and the projection counts the call once. The
+/// drop's totals carry the call's cost among the run's.
+#[tokio::test]
+async fn an_operators_drop_publishes_a_lost_sampling_failure_once() {
+    let world = a_sampling_world().await;
+    stopped_at(&world, AT_FAILURE, "llm_failure").await;
+    world.sink.clear_fault();
+    let invocation_id = world.invocation_id();
+
+    let first = world
+        .runner
+        .before_drop(invocation_id)
+        .await
+        .expect("what the rows keep goes out");
+    let second = world
+        .runner
+        .before_drop(invocation_id)
+        .await
+        .expect("a second drop goes ahead");
+
+    let events = world.sink.events();
+    let copies = copies_of_the_sampling_failure(&events);
+    let [failure] = &copies[..] else {
+        panic!("the sampling call's llm.failure, one copy: {copies:?}");
+    };
+    assert_same_event(
+        failure,
+        &world.sink.refused()[0],
+        "the drop publishes the llm.failure the fault lost, itself",
+    );
+    let spent = cost_of(usage(TURNS[0].0, TURNS[0].1)) + sampling_cost();
+    for totals in [first, second] {
+        let totals = totals.expect("the drop carries the run's totals");
+        assert_eq!(
+            (totals.total_llm_calls, totals.total_tool_calls),
+            (1, 0),
+            "one agent turn answered; the tool call is ambiguous"
+        );
+        assert!(
+            (totals.total_cost - spent).abs() < 1e-12,
+            "the run's cost, the sampling call's among it: {totals:?}"
+        );
+    }
+    let projection = ProjectionStore::open(&world.dir.path().join("projection.db"))
+        .await
+        .unwrap();
+    for (seq, event) in events.iter().enumerate() {
+        projection
+            .insert_event(event, Some(seq as u64))
+            .await
+            .unwrap();
+    }
+    let run = projection
+        .cost_of_invocation(&invocation_id.to_string())
+        .await
+        .unwrap()
+        .expect("the run's cost is on record");
+    assert!(
+        (run.total_cost - spent).abs() < 1e-12 && run.event_count == 2,
+        "the projection counts each call once: {run:?}"
+    );
+}
