@@ -178,7 +178,8 @@ elif verb == "create":
         die("a release with the same tag name already exists: " + tag)
     s["next_id"] += 1
     r = {"id": s["next_id"], "tag": tag, "draft": True, "target": flags.get("--target"),
-         "title": flags.get("--title"), "prerelease": flags.get("--prerelease") == "true",
+         "title": flags.get("--title"), "notes": flags.get("--notes"),
+         "prerelease": flags.get("--prerelease") == "true",
          "assets": [], "commit": None, "draft_requested": draft}
     s["releases"].append(r)
     if os.environ.get("FAKE_GH_PAUSE") == "upload":
@@ -473,6 +474,20 @@ class PublishMainTest(unittest.TestCase):
         self.assertEqual(release["title"], f"main @ {NEW}")
         self.assertEqual(self.state["tags"], {"main-latest": NEW}, "no other tag is left behind")
         self.assert_no_draft_left()
+
+    def test_main_latests_notes_say_the_dogfood_host_pulls_images_not_this_tarball(self):
+        # The notes said "Fetched by ops/dogfood/deploy.sh". Since ADR-0035
+        # deploy.sh pulls the container images and never fetches a tarball
+        # (#1190), so a reader of the release page was sent the wrong way.
+        self.given_main_latest_at(OLD)
+        status, stderr = self.publish(NEW)
+        self.assertEqual(status, 0, stderr)
+        notes = next(r for r in self.state["releases"] if r["tag"] == "main-latest")["notes"]
+        self.assertNotIn("Fetched by", notes)
+        self.assertIn("not a versioned release", notes)
+        self.assertIn("container images", notes)
+        # The images' tag on its own, not the prefix of the full commit.
+        self.assertRegex(notes, rf"\b{NEW[:12]}\b", "the notes do not name the images' tag")
 
     def test_a_first_publish_with_no_main_latest_yet(self):
         status, stderr = self.publish(NEW)
