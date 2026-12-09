@@ -36,14 +36,23 @@
 #   deploy.sh --resolve <target>
 #                             print the tag a deploy of <target> ("latest",
 #                             a sha or a vX.Y.Z) would write to FQ_TAG, and
-#                             the commit it runs, and exit — the fourth
-#                             seam (FQ_DEPLOY_TRACK, FQ_IMAGE_REPO and
-#                             FQ_RELEASE_REPO from the environment, with
-#                             .env's defaults)
+#                             the commit it runs, and exit: a dry run, and
+#                             the fourth seam
 #   deploy.sh --verify <tag> <sha>
 #                             check every image the stack runs, pulled by
 #                             <tag>, reports <sha> (and a release's version)
-#                             and exit — the fifth (FQ_IMAGE_REPO likewise)
+#                             and exit — the fifth
+#   deploy.sh --live <tag> <sha>
+#                             print whether the stack already runs it, by
+#                             image ID, and exit — the sixth
+#   deploy.sh --may-move <tag> <sha>
+#                             print whether an unattended deploy may move
+#                             from the running build to it, and exit — the
+#                             seventh
+#                           Every seam reads the instance's settings from
+#                           $FQ_DOGFOOD/.env, as a deploy does, so
+#                           `docker compose run --rm ops deploy --resolve
+#                           latest` answers what the hourly deploy would do.
 #
 # A build carries its stack definition, not only its binaries: the fq-ops
 # image holds ops/dogfood/compose.yml and infra/ (`fq-ops stack`), and a
@@ -73,7 +82,8 @@
 #
 # Contract: exits 0 ONLY when the daemon, watcher, dashboard and scheduler
 # containers run the target tag — checked on the running containers'
-# images, not on what .env says — the daemon has logged "Runtime ready"
+# image IDs against the ones the tag names, not on what .env says nor on
+# a tag's name — the daemon has logged "Runtime ready"
 # since it was started, and the watcher, scheduler and dashboard report
 # healthy on their own probes.
 #
@@ -128,15 +138,20 @@ defer() { printf '%s· %s\n' "$(stamp)" "$*"; exit 0; }
 # with nothing but a quiet line an hour in the log. .deploy.deferred
 # remembers since when the same target has been waiting; past
 # FQ_DEFER_WARN_HOURS (6) it is reported once, and the file goes when the
-# deploy happens or the target changes.
-deferring() {  # $1 = target sha, $2 = why
+# deploy happens or the target changes. A deferral that only a human can
+# end — a release refused as older than the running build — passes a
+# subject, and is reported at once, still only once per target.
+deferring() {  # $1 = target tag, $2 = why, $3 = a subject to report at once (optional)
     local since="" notified="" now age file="$DOGFOOD/.deploy.deferred" hours
     hours="$(sed -n 's/^FQ_DEFER_WARN_HOURS=\(.*\)$/\1/p' .env | tail -1)"; hours="${hours:-6}"
     now="$(date +%s)"
     if [ -f "$file" ]; then IFS=$'\t' read -r sha since notified < "$file" || true; [ "${sha:-}" = "$1" ] || since=""; fi
     [ -n "$since" ] || { since="$now"; notified=""; }
     age=$(( (now - since) / 3600 ))
-    if [ "$age" -ge "$hours" ] && [ -z "$notified" ]; then
+    if [ -n "${3:-}" ] && [ -z "$notified" ]; then
+        notify "$3" "$2"
+        notified=notified
+    elif [ "$age" -ge "$hours" ] && [ -z "$notified" ]; then
         notify "deploy of $1 deferred for ${age}h" "$2"$'\n'"Every hourly run since $(date -u -d "@$since" '+%Y-%m-%dT%H:%MZ') has found the same. See ops/dogfood/README.md, \"Continuous delivery\"."
         notified=notified
     fi
@@ -466,12 +481,45 @@ resolve_target() {  # $1 = latest, a sha or a prefix of one, or a vX.Y.Z; $2 = t
 DEFAULT_TRACK=main
 DEFAULT_RELEASE_REPO=bricef/factor-q
 
+# The instance's settings, read from its .env and from nowhere else — the
+# deploy and every seam below read them through this one function, so a
+# dry run answers what the deploy would do. Which channel `deploy` with no
+# target, and so `deploy --auto`, follows is FQ_DEPLOY_TRACK: main's newest
+# build or the latest release (#1183). It is a setting of the instance,
+# not of a build: what a build carries (its compose.yml and infra/, its
+# ops image's crontab) changes with every deploy, so a choice carried
+# there would flip between builds that disagree. As compose reads .env,
+# the last line for a key wins.
+instance_setting() {  # $1 = key → its value in $DOGFOOD/.env, or ""
+    sed -n "s/^$1=\(.*\)\$/\1/p" "$DOGFOOD/.env" | tail -1
+}
+load_settings() {  # → REPO, TRACK, RELEASE_REPO, CURRENT
+    [ -f "$DOGFOOD/.env" ] || die "no .env in $DOGFOOD — start from ops/dogfood/.env.example"
+    REPO="$(instance_setting FQ_IMAGE_REPO)"; REPO="${REPO:-ghcr.io/bricef}"
+    TRACK="$(instance_setting FQ_DEPLOY_TRACK)"; TRACK="${TRACK:-$DEFAULT_TRACK}"
+    case "$TRACK" in
+        main|release) ;;
+        *) die "FQ_DEPLOY_TRACK is '$TRACK' in $DOGFOOD/.env: it is main or release" ;;
+    esac
+    RELEASE_REPO="$(instance_setting FQ_RELEASE_REPO)"; RELEASE_REPO="${RELEASE_REPO:-$DEFAULT_RELEASE_REPO}"
+    CURRENT="$(instance_setting FQ_TAG)"
+}
+
+# The commit the live tag runs ($CURRENT_SHA): a main build's tag is its
+# commit; a release's is read off its daemon image, which is on this host
+# because it is running. Empty when nothing has been deployed, or when the
+# image cannot say.
+current_commit() {
+    CURRENT_SHA=""
+    if [[ "$CURRENT" =~ ^[0-9a-f]{12}$ ]]; then CURRENT_SHA="$CURRENT"
+    elif [ -n "$CURRENT" ]; then CURRENT_SHA="$(version_sha "$REPO/fq-dogfood:$CURRENT" || true)"; fi
+}
+
 if [ "${1:-}" = "--resolve" ]; then
     [ $# -eq 2 ] || { echo "usage: deploy.sh --resolve <target>" >&2; exit 2; }
-    REPO="${FQ_IMAGE_REPO:-ghcr.io/bricef}"
-    RELEASE_REPO="${FQ_RELEASE_REPO:-$DEFAULT_RELEASE_REPO}"
     QUIET=1
-    resolve_target "$2" "${FQ_DEPLOY_TRACK:-$DEFAULT_TRACK}"
+    load_settings
+    resolve_target "$2" "$TRACK"
     printf '%s %s\n' "$TAG" "$SHA"
     exit 0
 fi
@@ -498,9 +546,94 @@ verify_images() {
 
 if [ "${1:-}" = "--verify" ]; then
     [ $# -eq 3 ] || { echo "usage: deploy.sh --verify <tag> <sha>" >&2; exit 2; }
-    REPO="${FQ_IMAGE_REPO:-ghcr.io/bricef}"
-    TAG="$2" SHA="$3" QUIET=1
+    QUIET=1
+    load_settings
+    TAG="$2" SHA="$3"
     verify_images
+    exit 0
+fi
+
+# What runs: the image ID of a service's running container, and the ID of
+# the image a tag names on this host now. Compared by ID, never by name: a
+# tag pushed again keeps its name and changes its image.
+running_image_id() {  # $1 = service → the image ID its running container runs, or ""
+    local cid
+    cid="$(docker compose ps -q --status running "$1" 2>/dev/null | head -1)"
+    [ -n "$cid" ] || return 0
+    docker inspect --format '{{.Image}}' "$cid" 2>/dev/null || true
+}
+tag_image_id() {  # $1 = image ref → the ID of the image it names here, or ""
+    docker image inspect --format '{{.Id}}' "$1" 2>/dev/null || true
+}
+
+# Whether the stack already runs $TAG: FQ_TAG names it, and every service's
+# running container runs the image the tag names now (#1212's review: a
+# tag pushed again was taken for live by its name, and the old containers
+# stayed up until the nightly backup's `up` recreated them with no
+# readiness wait and no rollback).
+already_live() {
+    local svc want
+    [ "$CURRENT" = "$TAG" ] || return 1
+    for svc in "${IMAGE_SERVICES[@]}"; do
+        want="$(tag_image_id "$REPO/${IMAGE_OF[$svc]}:$TAG")"
+        [ -n "$want" ] && [ "$(running_image_id "$svc")" = "$want" ] || return 1
+    done
+}
+
+if [ "${1:-}" = "--live" ]; then
+    [ $# -eq 3 ] || { echo "usage: deploy.sh --live <tag> <sha>" >&2; exit 2; }
+    QUIET=1
+    load_settings
+    TAG="$2" SHA="$3"
+    if already_live; then echo live; else echo "not live"; fi
+    exit 0
+fi
+
+# GitHub's answer to how commit $2 stands to commit $1 — ahead, behind,
+# identical or diverged — or "" when it cannot be asked. The public API, no
+# token, like latest_release.
+compare_status() {  # $1 = base, $2 = head
+    curl -fsSL "https://api.github.com/repos/$RELEASE_REPO/compare/$1...$2" 2>/dev/null \
+        | jq -r '.status // empty' 2>/dev/null || true
+}
+
+# Whether an unattended deploy may move the instance from the build it runs
+# ($CURRENT_SHA) to $TAG ($SHA); if not, says why and fails. A main build
+# always may: `main-latest` only moves forward. A release may only when
+# GitHub says it is ahead of the running build (#1212's review). One that is
+# behind, or on a line the running build is not on, would put an older
+# daemon over state a newer one wrote, which an older reader may refuse —
+# switching a main-following instance to releases while main is ahead does
+# exactly that, and so would GitHub's "latest release" moving backwards. A
+# deploy by hand is the operator's call, and only says so.
+may_move() {
+    local status
+    [ "$TAG" != "$SHA" ] || return 0
+    [ -n "$CURRENT" ] || return 0
+    [ "$CURRENT_SHA" != "$SHA" ] || return 0
+    if [ -z "$CURRENT_SHA" ]; then
+        echo "cannot tell whether $TAG ($SHA) is newer than the running build $CURRENT: no commit read off $REPO/fq-dogfood:$CURRENT"
+        return 1
+    fi
+    status="$(compare_status "$CURRENT_SHA" "$SHA")"
+    case "$status" in
+        ahead|identical) return 0 ;;
+        behind|diverged)
+            echo "$TAG ($SHA) is $status the running build $CURRENT ($CURRENT_SHA): an unattended deploy never moves the instance to an older build. Deploy it by hand if you mean to (ops/dogfood/README.md, \"Following releases instead of main\")."
+            return 1 ;;
+        *)
+            echo "cannot tell whether $TAG ($SHA) is newer than the running build $CURRENT ($CURRENT_SHA): GitHub's compare answered '${status:-nothing}'"
+            return 1 ;;
+    esac
+}
+
+if [ "${1:-}" = "--may-move" ]; then
+    [ $# -eq 3 ] || { echo "usage: deploy.sh --may-move <tag> <sha>" >&2; exit 2; }
+    QUIET=1
+    load_settings
+    TAG="$2" SHA="$3"
+    current_commit
+    if why="$(may_move)"; then echo yes; else echo "no: $why"; fi
     exit 0
 fi
 
@@ -546,19 +679,7 @@ if ! flock -n 9; then
     die "another deploy holds $DOGFOOD/.deploy.lock"
 fi
 
-REPO="$(sed -n 's/^FQ_IMAGE_REPO=\(.*\)$/\1/p' .env | tail -1)"
-REPO="${REPO:-ghcr.io/bricef}"
-# Which channel `deploy` with no target, and so `deploy --auto`, follows:
-# main's newest build (the default) or the latest release (#1183). A
-# setting of the instance, not of a build: what a build carries (its
-# compose.yml and infra/, its ops image's crontab) changes with every
-# deploy, so a choice carried there would flip between builds that
-# disagree.
-TRACK="$(sed -n 's/^FQ_DEPLOY_TRACK=\(.*\)$/\1/p' .env | tail -1)"
-TRACK="${TRACK:-$DEFAULT_TRACK}"
-RELEASE_REPO="$(sed -n 's/^FQ_RELEASE_REPO=\(.*\)$/\1/p' .env | tail -1)"
-RELEASE_REPO="${RELEASE_REPO:-$DEFAULT_RELEASE_REPO}"
-CURRENT="$(sed -n 's/^FQ_TAG=\(.*\)$/\1/p' .env | tail -1)"
+load_settings
 # What a failed deploy rolls back to: the tag that was live before, if it
 # differs from the target (a forced redeploy of the live tag has none).
 DEPLOY_CMD="docker compose run --rm ops deploy"   # how a human spells this script (ADR-0036)
@@ -566,12 +687,9 @@ rollback_hint() { if [ -n "$CURRENT" ] && [ "$CURRENT" != "$TAG" ]; then echo "R
 
 # --- 1. resolve the build to deploy → $TAG and $SHA ------------------------
 resolve_target "$WANT" "$TRACK"
-# The commit the live tag runs, for the list of what landed: a main build's
-# tag is its commit; a release's is read off its daemon image, which is on
-# this host because it is running.
-CURRENT_SHA=""
-if [[ "$CURRENT" =~ ^[0-9a-f]{12}$ ]]; then CURRENT_SHA="$CURRENT"
-elif [ -n "$CURRENT" ]; then CURRENT_SHA="$(version_sha "$REPO/fq-dogfood:$CURRENT" || true)"; fi
+# The live build's commit: for the list of what landed, and for whether an
+# unattended deploy may move from it.
+current_commit
 
 # --- 2. pull the target and prove it is what it says -----------------------
 # Every image, at the target's tag. A pull that fails is fine when the tag
@@ -590,12 +708,6 @@ ok "all five images present"
 verify_images
 
 # --- 3. early exit when the target is already live -------------------------
-running_image() {  # $1 = service → the image its running container was created from, or ""
-    local cid
-    cid="$(docker compose ps -q --status running "$1" 2>/dev/null | head -1)"
-    [ -n "$cid" ] || return 0
-    docker inspect --format '{{.Config.Image}}' "$cid" 2>/dev/null || true
-}
 # How many invocations the running daemon has in flight, or "unknown"
 # when it cannot be asked (no container, or its fq is not paired yet —
 # the README's one-time step). Asked through the container's own client
@@ -622,17 +734,19 @@ in_flight() {
     printf '%s' "$out" | jq -rn '(try input catch {}) | .executions.in_flight // "unknown"' 2>/dev/null || echo unknown
 }
 
-if [ "$FORCE" != 1 ] && [ "$CURRENT" = "$TAG" ]; then
-    live=1
-    for svc in "${IMAGE_SERVICES[@]}"; do
-        [ "$(running_image "$svc")" = "$REPO/${IMAGE_OF[$svc]}:$TAG" ] || { live=0; break; }
-    done
-    if [ "$live" = 1 ]; then
-        rm -f "$DOGFOOD/.deploy.deferred"
-        [ "$AUTO" = 1 ] && defer "already running $TAG"
-        ok "already running $TAG — nothing to do (--force to restart anyway)"
-        exit 0
-    fi
+if [ "$FORCE" != 1 ] && already_live; then
+    rm -f "$DOGFOOD/.deploy.deferred"
+    [ "$AUTO" = 1 ] && defer "already running $TAG"
+    ok "already running $TAG — nothing to do (--force to restart anyway)"
+    exit 0
+fi
+
+# Never back, unattended: a release behind the running build waits for a
+# human, who hears about it once (may_move says why). By hand, the
+# operator is told and the deploy goes ahead.
+if ! why="$(may_move)"; then
+    [ "$AUTO" = 1 ] && deferring "$TAG" "$why" "deploy of $TAG refused: not newer than the running build $CURRENT"
+    log "Note: $why"
 fi
 
 # Unattended, a deploy waits its turn: the drain suspends in-flight work
@@ -700,10 +814,13 @@ bring_up() {  # $1 = tag (FQ_TAG)
     fi
     ok "daemon ready"
 
+    # By image ID, as already_live compares: the name a container was
+    # created from says nothing once its tag has been pushed again.
     for svc in "${IMAGE_SERVICES[@]}"; do
-        want="$REPO/${IMAGE_OF[$svc]}:$tag"
-        got="$(running_image "$svc")"
-        [ "$got" = "$want" ] || { echo "$svc runs '${got:-nothing}', not $want (docker compose ps)"; return 1; }
+        want="$(tag_image_id "$REPO/${IMAGE_OF[$svc]}:$tag")"
+        got="$(running_image_id "$svc")"
+        [ -n "$want" ] && [ "$got" = "$want" ] \
+            || { echo "$svc runs image '${got:-nothing}', not $REPO/${IMAGE_OF[$svc]}:$tag (${want:-not on this host}) (docker compose ps)"; return 1; }
     done
     ok "fqd, github-watcher, fq-cron, fq-dashboard and ops run $tag"
 

@@ -275,9 +275,13 @@ The instance chooses which channel `deploy` with no target, and the hourly
 `deploy --auto`, follow: `FQ_DEPLOY_TRACK` in its `.env`. `main`, the
 default, follows main's newest build (`main-latest`). `release` follows
 the repository's latest published release, as GitHub's API names it, so a
-draft or a pre-release is never deployed by itself. See
+draft or a pre-release is never deployed by itself. Following releases can
+move an instance backwards, onto state a newer daemon wrote, so an
+unattended deploy refuses a release that GitHub says is behind the running
+build, and says so once; a deploy by hand makes the move. See
 [Following releases instead of main](../../ops/dogfood/README.md#following-releases-instead-of-main)
-for why the choice lives in `.env` and how to switch.
+for why the choice lives in `.env`, how to switch, and how to check first
+with `deploy --resolve latest`.
 
 ## Hot-reloading agents: `fq reload`
 

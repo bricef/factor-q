@@ -628,7 +628,30 @@ choice declared there would flip with it: a `main` build that says
 "follow releases" deploys a release, whose older files say "follow
 main", which deploys `main` again. Switching the dogfood instance is the
 maintainer's action: set the line in the host's `.env` (or wherever that
-file is declared), then `deploy` by hand or wait for the hour.
+file is declared), then `deploy` by hand or wait for the hour. To see
+what the next deploy would take first, without changing anything:
+
+```sh
+docker compose run --rm ops deploy --resolve latest   # prints the tag and the commit
+```
+
+It reads `.env` exactly as the deploy does; nothing else sets the track.
+
+**Following releases can move the instance backwards.** A release is
+usually older than `main`'s newest build: switching a `main`-following
+instance to releases while `main` is ahead would put an older daemon on
+state a newer one wrote, and an older reader may refuse what a newer
+writer left (a newer event version, a migrated store). GitHub's "latest
+release" can also move backwards, when a newer release is deleted or
+demoted to a pre-release. So an unattended deploy never moves to a
+release behind the running build. It asks GitHub how the release's
+commit stands to the running one: `ahead` deploys; `behind`, or
+`diverged` (a release off the running build's line), defers and sends
+one notice naming both builds; no answer defers too. The hourly runs
+keep deferring until a human acts: wait for a release that is ahead, or
+deploy the older one by hand (`deploy v0.1.0`), which only notes the
+move and makes it. Switching an instance from `main` to releases is
+therefore safest right after a release, from the commit it was cut from.
 
 ## The ops service: `docker compose run --rm ops <verb>`
 
