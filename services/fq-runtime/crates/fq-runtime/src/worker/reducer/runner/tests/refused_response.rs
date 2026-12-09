@@ -571,3 +571,6 @@ async fn an_ended_runs_row_keeps_its_response_without_parts_and_nothing_publishe
 // What a resume does with a run whose response went out without its parts,
 // and a broker that refuses that event too (the review of PR 1201).
 mod resume;
+
+// A drop of a run whose response went out without its parts (issue 1169).
+mod dropped;
