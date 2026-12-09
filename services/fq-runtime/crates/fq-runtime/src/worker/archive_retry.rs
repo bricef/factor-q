@@ -82,7 +82,10 @@
 //!   indefinitely, after the warn point; a row it holds is the
 //!   exception, and nothing more goes out for it. Either way the
 //!   plan's "correctness over cleanup" rule says the row is kept,
-//!   not deleted, even if the CP never acks.
+//!   not deleted, even if the CP never acks. A row left for its
+//!   run's drive has had no hand-off tried, so no pass that leaves
+//!   it warns, and its time counts from the last such pass
+//!   (`kept.rs`), not from `terminal_at`.
 
 use std::collections::HashSet;
 use std::sync::Arc;
@@ -135,6 +138,20 @@ pub struct ArchiveRetrySweeper {
     /// The rows this sweeper holds (see `report_held`), shared with the
     /// health reports.
     holds: Arc<ArchiveHolds>,
+    /// The rows it has left for their runs' drives (`kept.rs`), which the
+    /// warn threshold counts from.
+    left_for_drives: kept::LeftForDrives,
+}
+
+/// What one pass did with a row (`republish`).
+enum Republished {
+    /// Everything the row owed went out, or nothing was owed.
+    Out,
+    /// The row is held, and nothing more of its own went out.
+    Held(ArchiveHoldReason),
+    /// The row's run is still being driven, so nothing of the row's went
+    /// out and no hand-off was tried; a later pass hands it off.
+    LeftForItsDrive,
 }
 
 impl ArchiveRetrySweeper {
@@ -165,6 +182,7 @@ impl ArchiveRetrySweeper {
             retry_interval_ms: DEFAULT_RETRY_INTERVAL_MS,
             warn_after_ms: DEFAULT_WARN_AFTER_MS,
             holds: Arc::new(ArchiveHolds::default()),
+            left_for_drives: kept::LeftForDrives::default(),
         }
     }
 
@@ -241,19 +259,31 @@ impl ArchiveRetrySweeper {
             .list_archive_pending()
             .await
             .map_err(|err| ArchiveRetryError::Store(err.to_string()))?;
-        self.holds
-            .retain_pending(&rows.iter().map(|r| r.invocation_id.as_str()).collect());
+        let pending = rows.iter().map(|r| r.invocation_id.as_str()).collect();
+        self.holds.retain_pending(&pending);
+        self.left_for_drives.retain_pending(&pending);
         let now_ms = Utc::now().timestamp_millis();
         for row in rows {
-            self.maybe_warn_once(&row, now_ms, warned);
             if !self.held_for_size(&row) {
-                match self.republish(&row).await? {
-                    Some(reason) => self.report_held(&row, reason),
-                    None => {
+                let republished = self.republish(&row).await;
+                // No hand-off was tried for a row left for its run's drive,
+                // so it is not one the control plane has left unacknowledged.
+                if !matches!(republished, Ok(Republished::LeftForItsDrive)) {
+                    self.maybe_warn_once(&row, now_ms, warned);
+                }
+                match republished? {
+                    Republished::Held(reason) => self.report_held(&row, reason),
+                    Republished::Out => {
                         self.holds.release(&row.invocation_id);
                         continue;
                     }
+                    Republished::LeftForItsDrive => {
+                        self.left_for_drives.note(&row.invocation_id, now_ms);
+                        continue;
+                    }
                 }
+            } else {
+                self.maybe_warn_once(&row, now_ms, warned);
             }
             // Also for a row held for size, which sits the rest of the
             // run out, so a bus error on its ending is tried again.
@@ -282,11 +312,17 @@ impl ArchiveRetrySweeper {
         true
     }
 
+    /// Warn once of a row whose hand-off the control plane has not
+    /// acknowledged within `warn_after_ms` of the row's finishing, or of the
+    /// last pass that left it for its run's drive (`kept.rs`).
     fn maybe_warn_once(&self, row: &InvocationStateRow, now_ms: i64, warned: &mut HashSet<String>) {
         let Some(terminal_at_ms) = row.terminal_at else {
             return;
         };
-        if now_ms - terminal_at_ms < self.warn_after_ms {
+        let from_ms = self
+            .left_for_drives
+            .warn_from(&row.invocation_id, terminal_at_ms);
+        if now_ms - from_ms < self.warn_after_ms {
             return;
         }
         if warned.contains(&row.invocation_id) {
@@ -349,13 +385,9 @@ impl ArchiveRetrySweeper {
     /// Publish what `row` still owes the bus: what its run's rows keep for
     /// the stream, when someone else finished the row (`kept.rs`), then its
     /// stored terminal event, while that is not stamped published, then
-    /// `invocation.archived`. `Ok(Some(reason))` when the row is held
-    /// instead, `Ok(None)` when nothing held it, the row's run still being
-    /// driven included, and `Err` for a failure that ends the pass.
-    async fn republish(
-        &self,
-        row: &InvocationStateRow,
-    ) -> Result<Option<ArchiveHoldReason>, ArchiveRetryError> {
+    /// `invocation.archived`: what the pass did with the row
+    /// ([`Republished`]), or `Err` for a failure that ends the pass.
+    async fn republish(&self, row: &InvocationStateRow) -> Result<Republished, ArchiveRetryError> {
         let Some(terminal_at_ms) = row.terminal_at else {
             // list_archive_pending filters to terminal rows, so
             // this branch is unreachable in practice. Treat as
@@ -365,21 +397,25 @@ impl ArchiveRetrySweeper {
                 invocation_id = %row.invocation_id,
                 "list_archive_pending returned a non-terminal row; skipping"
             );
-            return Ok(None);
+            return Ok(Republished::Out);
         };
         // A row whose ids cannot go on an event can never be published, so
         // it is held like any other row that cannot go out, rather than
         // ending the pass for every row behind it.
         let (agent_id, invocation_id) = match event_ids(row) {
             Ok(ids) => ids,
-            Err(detail) => return Ok(Some(ArchiveHoldReason::MalformedRow { detail })),
+            Err(detail) => {
+                return Ok(Republished::Held(ArchiveHoldReason::MalformedRow {
+                    detail,
+                }));
+            }
         };
 
         // What the run's rows keep, first (issue 1199): a run's call events
         // come before its ending and its archive. None of the row's own goes
         // out while its run is driven.
         if !self.publish_kept(row, invocation_id).await? {
-            return Ok(None);
+            return Ok(Republished::LeftForItsDrive);
         }
 
         // The terminal event next, if its publish was lost (#823, #946): the
@@ -395,14 +431,14 @@ impl ArchiveRetrySweeper {
             // bump, not corruption. Like the non-terminal branch above, it
             // must not end the pass.
             Err(reason) => {
-                return Ok(Some(ArchiveHoldReason::StoredEventRefused {
+                return Ok(Republished::Held(ArchiveHoldReason::StoredEventRefused {
                     detail: reason.to_string(),
                 }));
             }
         };
         if let Some(terminal) = owed {
             if let Some(held) = self.publish_for_row(&terminal).await? {
-                return Ok(Some(held));
+                return Ok(Republished::Held(held));
             }
             self.store
                 .mark_terminal_published(&row.invocation_id, Utc::now().timestamp_millis())
@@ -427,7 +463,7 @@ impl ArchiveRetrySweeper {
             }),
         );
         if let Some(held) = self.publish_for_row(&event).await? {
-            return Ok(Some(held));
+            return Ok(Republished::Held(held));
         }
         debug!(
             invocation_id = %row.invocation_id,
@@ -437,7 +473,7 @@ impl ArchiveRetrySweeper {
             .set_archive_pending(&row.invocation_id, Utc::now().timestamp_millis())
             .await
             .map_err(|err| ArchiveRetryError::Store(err.to_string()))?;
-        Ok(None)
+        Ok(Republished::Out)
     }
 
     /// Publish one of a row's events. A refusal for size is the row's own:
@@ -1921,5 +1957,40 @@ mod tests {
         // duplicate entry — warn-once is idempotent per row.
         sweeper.maybe_warn_once(&row, 5_000, &mut warned);
         assert_eq!(warned.len(), 1);
+    }
+
+    /// A row a pass left for its run's drive (issue 1199) counts toward the
+    /// warning from that pass, when its hand-off could first be tried, not
+    /// from its finishing.
+    #[tokio::test]
+    async fn a_row_left_for_its_drive_counts_toward_the_warning_from_the_last_pass_that_left_it() {
+        let dir = tempdir().unwrap();
+        let store = Arc::new(
+            WorkerStore::open(&dir.path().join("worker.db"))
+                .await
+                .expect("worker store"),
+        );
+        let sweeper = ArchiveRetrySweeper::new_with_sink(
+            Arc::new(RecordingSink::new()),
+            WorkerId::new("warn-test").expect("worker id"),
+            store,
+            Arc::new(NoRunner),
+        )
+        .with_warn_after_ms(1_000);
+        let row = terminal_row("inv-1", "agent-1", 100);
+        let mut warned = HashSet::new();
+        sweeper.left_for_drives.note("inv-1", 5_000);
+
+        sweeper.maybe_warn_once(&row, 5_500, &mut warned);
+        assert!(
+            warned.is_empty(),
+            "within the threshold of the last pass that left it, though long past its finishing"
+        );
+
+        sweeper.maybe_warn_once(&row, 6_000, &mut warned);
+        assert!(
+            warned.contains("inv-1"),
+            "past the threshold of the last pass that left it"
+        );
     }
 }

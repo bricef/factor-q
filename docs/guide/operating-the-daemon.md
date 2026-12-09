@@ -580,7 +580,10 @@ stopped or lost the broker at that publish before another daemon dropped
 it. The sweeper waits while the daemon is still driving the run, so the
 run's archive is acknowledged only once the step it was on has ended;
 until then `fq invocation list` shows the dropped run's archive
-`pending`. If the broker is down when the sweeper publishes, it tries
+`pending`. The wait is not a control-plane problem, so it raises no
+"archive hand-off unacknowledged" warning, however long the step takes;
+`archive_warn_after_ms` counts from the end of the wait. If the broker
+is down when the sweeper publishes, it tries
 again on its next pass, every `archive_retry_interval_ms`, and hands
 the archive off only once the kept event is out.
 

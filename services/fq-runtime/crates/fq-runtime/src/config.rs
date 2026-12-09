@@ -301,6 +301,8 @@ pub struct WorkerConfig {
     /// operator-visible signal that the control plane is not
     /// acknowledging in a reasonable time. A row the sweeper holds
     /// instead (`worker::archive_retry`) is not republished at all.
+    /// A row left for its run's drive, dropped while a step runs,
+    /// raises no warning, and counts from the last pass that left it.
     #[serde(default = "default_archive_warn_after_ms")]
     pub archive_warn_after_ms: i64,
     /// Retry policy for transient LLM API errors (rate limits, transport

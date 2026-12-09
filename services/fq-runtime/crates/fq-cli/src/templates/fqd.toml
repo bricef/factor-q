@@ -302,6 +302,9 @@ models = ["claude-haiku-4-5"]
 # terminal event is one this build will not republish, or its
 # ids cannot go on an event, is not republished: the sweeper
 # holds it, and `fq doctor` lists it with what to do.
+# A row dropped while its run's step is still running waits for
+# that step to end before it is handed off, with no warning; the
+# time then counts from the end of the wait, not from the drop.
 # archive_warn_after_ms = 60000
 
 # Retry policy for transient model-call failures: a 429, a 5xx, a

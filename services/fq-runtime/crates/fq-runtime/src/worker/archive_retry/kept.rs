@@ -27,6 +27,9 @@
 //! acknowledgement would delete the row before that, and nothing would
 //! find the event again.
 
+use std::collections::{HashMap, HashSet};
+use std::sync::Mutex;
+
 use tracing::debug;
 use uuid::Uuid;
 
@@ -87,6 +90,46 @@ impl ArchiveRetrySweeper {
             Err(ExecutorError::WorkerStore(err)) => Err(ArchiveRetryError::Store(err)),
             Err(err) => Err(ArchiveRetryError::Store(err.to_string())),
         }
+    }
+}
+
+/// The rows this sweeper has left for their runs' drives, each with the
+/// last pass that left it, this daemon run.
+///
+/// The sweeper warns once of a row whose hand-off is unacknowledged past
+/// `warn_after_ms`, counted from the row's finishing. A row left for its
+/// run's drive has had no hand-off tried: a live drop can finish it while
+/// its run is in a model call minutes long. So no pass that leaves it
+/// warns, and its age counts from the last pass that left it, the time
+/// from which the hand-off could first be tried. Only a control plane that
+/// is slow to acknowledge then sets off the warning, as before. Kept in
+/// memory, as a drive is: a new run of the daemon drives nothing from
+/// before it.
+#[derive(Debug, Default)]
+pub(super) struct LeftForDrives(Mutex<HashMap<String, i64>>);
+
+impl LeftForDrives {
+    /// This pass, at `at_ms`, left `invocation_id`'s row for its drive.
+    pub(super) fn note(&self, invocation_id: &str, at_ms: i64) {
+        self.lock().insert(invocation_id.to_string(), at_ms);
+    }
+
+    /// When the warning's age counts from for the row of `invocation_id`,
+    /// finished at `terminal_at_ms`: the later of that and the last pass
+    /// that left it for its drive.
+    pub(super) fn warn_from(&self, invocation_id: &str, terminal_at_ms: i64) -> i64 {
+        self.lock()
+            .get(invocation_id)
+            .map_or(terminal_at_ms, |left_ms| terminal_at_ms.max(*left_ms))
+    }
+
+    /// Forget every row the store no longer lists as awaiting its archive.
+    pub(super) fn retain_pending(&self, pending: &HashSet<&str>) {
+        self.lock().retain(|id, _| pending.contains(id.as_str()));
+    }
+
+    fn lock(&self) -> std::sync::MutexGuard<'_, HashMap<String, i64>> {
+        self.0.lock().expect("left-for-drives lock poisoned")
     }
 }
 
