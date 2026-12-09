@@ -139,6 +139,43 @@ class LintWorkflowsTest(unittest.TestCase):
                 "      - run: cargo build --release --locked\n"),
         }, ".github/workflows/release.yml", "cache-poisoning")
 
+    # zizmor 1.33.1's cache-poisoning says nothing, at any persona, about a
+    # step that only restores a cache (#1207's review), and actions/cache
+    # restores before it saves. So the gate refuses both by name in a
+    # workflow a tag push runs.
+    @staticmethod
+    def release_with(step, on='on:\n  push:\n    tags: ["v*"]\n'):
+        return (f"name: r\n{on}permissions: {{}}\njobs:\n"
+                "  build:\n    runs-on: ubuntu-latest\n    permissions:\n      contents: read\n"
+                "    steps:\n"
+                f"      - uses: actions/checkout@{SHA} # v7.0.1\n"
+                f"      - uses: {step}\n"
+                "        with:\n          path: target\n          key: k\n"
+                "      - run: cargo build --release --locked\n")
+
+    def test_a_release_that_restores_a_cache_with_cache_restore_fails(self):
+        self.assert_fails({
+            ".github/workflows/release.yml": self.release_with(f"actions/cache/restore@{SHA} # v4.3.0"),
+        }, ".github/workflows/release.yml", "cached-release")
+
+    def test_a_release_that_uses_actions_cache_fails(self):
+        self.assert_fails({
+            ".github/workflows/release.yml": self.release_with(f"actions/cache@{SHA} # v4.3.0"),
+        }, ".github/workflows/release.yml", "cached-release")
+
+    def test_a_release_triggered_in_flow_style_is_still_a_release(self):
+        self.assert_fails({
+            ".github/workflows/release.yml": self.release_with(
+                f"actions/cache/restore@{SHA} # v4.3.0", on='on: {push: {tags: ["v*"]}}\n'),
+        }, ".github/workflows/release.yml", "cached-release")
+
+    def test_a_workflow_no_tag_runs_may_cache(self):
+        output = self.assert_passes({
+            ".github/workflows/ci.yml": self.release_with(
+                f"actions/cache@{SHA} # v4.3.0", on="on:\n  push:\n    branches: [main]  # no tags\n"),
+        })
+        self.assertNotIn("cached-release", output)
+
     def test_a_write_grant_every_job_inherits_fails(self):
         self.assert_fails({
             ".github/workflows/release.yml": (
