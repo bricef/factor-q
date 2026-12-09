@@ -12,7 +12,7 @@ the operational one-line caveats.
 
 ## Posture today
 
-*As of 2026-12-07.* This section describes what the code enforces now. If
+*As of 2026-12-09.* This section describes what the code enforces now. If
 it contradicts the code, one of them is wrong — fix whichever it is.
 
 - **Sandbox:** built-in tools are denied by default, and filesystem and
@@ -97,8 +97,10 @@ decision can be accepted and still unbuilt.
   graph-execution pass. The decision, its reasons, what it does and does
   not hold, and the exit condition that reopens the design are recorded in
   [ADR-0037](docs/adrs/draft/0037-isolation-sequenced-after-graph-execution.md).
-  Until that exit condition is met, every row in the register below is
-  open **by decision**.
+  Until that exit condition is met, rows R1 to R7 of the register below
+  are open **by decision**. R8, R9 and R11 are accepted advisories, each
+  with an entry in the [decision log](docs/decision-log.md), and R10 is
+  open and scheduled for `v0.1.0`, the next release.
 
 ## Risk register
 
@@ -118,6 +120,7 @@ refreshed whenever a row changes.
 | R7 | The `includeContext` path of server-initiated MCP execution bypasses the inbound redaction chain | Route `includeContext` injection through the redact chain (ADR-0018 §4) | [#345](https://github.com/bricef/factor-q/issues/345) |
 | R8 | The bundled SQLite (`libsqlite3-sys` 0.30, via `sqlx` 0.9) can return stale process memory when it opens a crafted database and `-wal` pair (RUSTSEC-2026-0459). factor-q opens only its own state files, so reaching this needs write access to its state directory. Accepted on 2026-11-10; see the [decision log](docs/decision-log.md) | Upgrade `sqlx` once a release allows `libsqlite3-sys` 0.39, then drop the `deny.toml` ignore | [#941](https://github.com/bricef/factor-q/issues/941) |
 | R9 | `chrono`, which every timestamp in the runtime is built on, and `humantime`, reached only through `tarpc`, are unmaintained (RUSTSEC-2026-0543, RUSTSEC-2026-0542). No vulnerability is known in either; one found from now on would have no upstream fix. Accepted on 2026-11-17; see the [decision log](docs/decision-log.md) | Move the runtime's timestamps to a maintained time library and stop linking `humantime`, then drop both `deny.toml` ignores | [#1050](https://github.com/bricef/factor-q/issues/1050), [#1051](https://github.com/bricef/factor-q/issues/1051) |
+| R10 | Edge tokens never expire and cannot be revoked. The admin token a daemon writes at its first start grants every operation for as long as the edge identity lasts, and since [`v0.0.1`](https://github.com/bricef/factor-q/releases/tag/v0.0.1) was published it can exist on any machine that installs a release. The daemon keeps no record of the narrower tokens made from it, and the only way to invalidate a leaked token is to replace the edge identity, which re-pairs every client. Open because the default lifetimes, and where revocations are kept, wait on the maintainer's decision; scheduled for [`v0.1.0`](https://github.com/bricef/factor-q/milestone/12) | An expiry and a random revocation id on every minted token, checked by the edge against a revocation list, with the default lifetimes set in configuration | [#404](https://github.com/bricef/factor-q/issues/404) |
 | R11 | `curve25519-dalek` 4.1.3, the Ed25519 arithmetic under the edge's and the store's tokens, has a bug in its AVX-512 backend that can make a valid signature under an attacker-chosen key verify as invalid (RUSTSEC-2026-0620). That backend compiles only on a nightly compiler, and factor-q builds on the pinned stable toolchain, so no build it makes contains the affected code; a build made with nightly and run on an AVX-512 CPU would. Accepted on 2026-12-07; see the [decision log](docs/decision-log.md) | Upgrade to `curve25519-dalek` 5.1 once a stable `biscuit-auth` and an `async-nats` release allow `ed25519-dalek` 3, then drop the `deny.toml` ignore | [#1192](https://github.com/bricef/factor-q/issues/1192) |
 
 ## Fleet residual risk
