@@ -271,7 +271,7 @@ async fn a_world_refusing_without_parts(armed: bool) -> (World, Arc<RefusesWitho
         .build()
         .unwrap();
     let world = World {
-        runner,
+        runner: Arc::new(runner),
         store,
         sink: recording,
         agent,

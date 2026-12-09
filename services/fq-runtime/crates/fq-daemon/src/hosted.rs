@@ -195,10 +195,16 @@ pub(crate) async fn run_hosted(a: Assembled) -> anyhow::Result<()> {
         admission: admission.clone(),
     });
     // Built before the edge, whose health reports list the rows it holds.
-    let archive_retry_sweeper =
-        fq_runtime::ArchiveRetrySweeper::new(bus.clone(), worker_id.clone(), worker_store.clone())
-            .with_retry_interval_ms(config.worker.archive_retry_interval_ms)
-            .with_warn_after_ms(config.worker.archive_warn_after_ms);
+    // Beside the runner every run here is driven by, which publishes what a
+    // finished run's rows keep before the row is handed off (issue 1199).
+    let archive_retry_sweeper = fq_runtime::ArchiveRetrySweeper::new(
+        bus.clone(),
+        worker_id.clone(),
+        worker_store.clone(),
+        resume_runner.clone(),
+    )
+    .with_retry_interval_ms(config.worker.archive_retry_interval_ms)
+    .with_warn_after_ms(config.worker.archive_warn_after_ms);
 
     // The trigger dispatcher: built before the edge, whose requeue asks its
     // records (issue 1059), and spawned below. Its concurrency bound is

@@ -277,7 +277,8 @@ async fn row_until(
 }
 
 /// The broker, the stores, and the parts of a daemon beside a runner. The
-/// archive sweeper is not spawned: the test runs its passes.
+/// archive sweeper is not spawned: the test runs its passes, beside the
+/// test's runner.
 struct World {
     bus: EventBus,
     control_plane: Arc<ControlPlaneStore>,
@@ -285,7 +286,6 @@ struct World {
     worker: Arc<WorkerStore>,
     worker_id: WorkerId,
     agent: Agent,
-    sweeper: ArchiveRetrySweeper,
     acks_started: bool,
     stops: Vec<oneshot::Sender<()>>,
     dir: tempfile::TempDir,
@@ -322,7 +322,6 @@ impl World {
             .budget(1.0)
             .build()
             .unwrap();
-        let sweeper = ArchiveRetrySweeper::new(bus.clone(), worker_id.clone(), worker.clone());
         let mut world = Self {
             bus,
             control_plane,
@@ -330,7 +329,6 @@ impl World {
             worker,
             worker_id,
             agent,
-            sweeper,
             acks_started: false,
             stops: Vec::new(),
             dir,
@@ -390,8 +388,8 @@ impl World {
     }
 
     /// A runner publishing through `sink`, on this world's WAL and worker.
-    fn runner(&self, sink: Arc<Sink>) -> ReducerRunner<Harness> {
-        ReducerRunner::new(
+    fn runner(&self, sink: Arc<Sink>) -> Arc<ReducerRunner<Harness>> {
+        Arc::new(ReducerRunner::new(
             Arc::new(
                 ReducerContext::builder()
                     .tools(Arc::new(ToolRegistry::with_builtins()))
@@ -406,7 +404,7 @@ impl World {
                     .build(),
             ),
             Harness::new(),
-        )
+        ))
     }
 
     /// The operator's drop, as the command publishes it.
@@ -456,13 +454,14 @@ impl World {
     /// acknowledgement of an archive the pass published has deleted the
     /// row. An acknowledgement published before the consumer has
     /// subscribed is lost, as one is to a worker that is not listening,
-    /// and the next pass publishes the archive again.
-    async fn hand_off(&mut self, id: Uuid) {
+    /// and the next pass publishes the archive again. The sweeper stands
+    /// beside `runner`, which drove the run.
+    async fn hand_off(&mut self, id: Uuid, runner: &Arc<ReducerRunner<Harness>>) {
         self.start_acks();
         let deadline = tokio::time::Instant::now() + DEADLINE;
         loop {
             // Staged: one pass of the sweeper.
-            self.pass().await;
+            self.pass(runner).await;
             let row = self
                 .worker
                 .get_invocation_state(&id.to_string())
@@ -495,12 +494,17 @@ impl World {
         self.acks_started = true;
     }
 
-    /// One pass of the worker's archive sweeper.
-    async fn pass(&self) {
-        self.sweeper
-            .sweep_once(&mut HashSet::new())
-            .await
-            .expect("a pass of the sweeper");
+    /// One pass of the worker's archive sweeper, beside `runner`.
+    async fn pass(&self, runner: &Arc<ReducerRunner<Harness>>) {
+        ArchiveRetrySweeper::new(
+            self.bus.clone(),
+            self.worker_id.clone(),
+            self.worker.clone(),
+            runner.clone(),
+        )
+        .sweep_once(&mut HashSet::new())
+        .await
+        .expect("a pass of the sweeper");
     }
 
     /// Every event on the stream, in stream order, with its sequence.
@@ -757,7 +761,7 @@ async fn a_drop_whose_mark_lands_first_is_archived_with_the_runs_state() {
         matches!(outcome, Err(ExecutorError::FinishedElsewhere { .. })),
         "the run stops without an ending of its own: {outcome:?}"
     );
-    world.hand_off(id).await;
+    world.hand_off(id, &runner).await;
 
     let row = world
         .row_until(id, "archived", |row| {
@@ -806,7 +810,7 @@ async fn a_run_with_a_drop_before_its_ending(
         })
         .await;
     let worker_row = world.finished_worker_row(id).await;
-    world.hand_off(id).await;
+    world.hand_off(id, &runner).await;
     let row = world
         .row_until(id, "the run's own ending, archived", |row| {
             is_the_runs_own_archived(row, status)
@@ -873,7 +877,7 @@ async fn a_drop_folded_after_the_runs_ending_only_records_its_request() {
         })
         .await;
     assert_eq!(before.termination, None, "no request yet");
-    world.hand_off(id).await;
+    world.hand_off(id, &runner).await;
     // Staged: the run is ended, archived and handed off.
     world.drop_it(id).await;
 
@@ -942,7 +946,7 @@ async fn a_drop_requested_while_the_run_runs_gives_way_to_an_ending_after_it() {
         })
         .await;
     let worker_row = world.finished_worker_row(id).await;
-    world.hand_off(id).await;
+    world.hand_off(id, &runner).await;
 
     let row = world
         .row_until(id, "the run's own ending, archived", |row| {
@@ -1015,7 +1019,7 @@ async fn a_run_stopped_at_its_response(
     world: &World,
     id: Uuid,
     fault: Fault,
-) -> (ReducerRunner<Harness>, Event) {
+) -> (Arc<ReducerRunner<Harness>>, Event) {
     let sink = world.sink();
     sink.fail_the_first("llm_response", fault);
     let runner = world.runner(sink);
@@ -1066,7 +1070,7 @@ async fn a_live_drops_lost_response_reaches_the_stream_once_before_its_archive()
         world.drop_it(id).await;
         world.finished_worker_row(id).await;
         // Staged: the drop's mark is on the row, and the call is under way.
-        world.pass().await;
+        world.pass(&runner).await;
         model.release.notify_one();
     });
     assert!(
@@ -1080,7 +1084,7 @@ async fn a_live_drops_lost_response_reaches_the_stream_once_before_its_archive()
     let billed = world.cost_in_the_rows(id).await;
     assert!(billed > 0.0, "the call was billed");
 
-    world.hand_off(id).await;
+    world.hand_off(id, &runner).await;
 
     world
         .assert_out_once_before_the_archive(id, kept, billed)
@@ -1100,12 +1104,12 @@ async fn a_live_drops_lost_response_reaches_the_stream_once_before_its_archive()
 async fn a_drop_another_daemon_handled_leaves_the_kept_response_to_this_daemons_sweeper() {
     let mut world = World::new().await;
     let id = Uuid::now_v7();
-    let (_runner, kept) = a_run_stopped_at_its_response(&world, id, Fault::Lost).await;
+    let (runner, kept) = a_run_stopped_at_its_response(&world, id, Fault::Lost).await;
     let billed = world.cost_in_the_rows(id).await;
     world.drop_it(id).await;
     world.finished_worker_row(id).await;
 
-    world.hand_off(id).await;
+    world.hand_off(id, &runner).await;
 
     world
         .assert_out_once_before_the_archive(id, &kept, billed)
@@ -1122,12 +1126,12 @@ async fn a_drop_another_daemon_handled_leaves_the_kept_response_to_this_daemons_
 async fn a_kept_response_that_had_landed_is_on_the_stream_once_after_the_hand_off() {
     let mut world = World::new().await;
     let id = Uuid::now_v7();
-    let (_runner, kept) = a_run_stopped_at_its_response(&world, id, Fault::Landed).await;
+    let (runner, kept) = a_run_stopped_at_its_response(&world, id, Fault::Landed).await;
     let billed = world.cost_in_the_rows(id).await;
     world.drop_it(id).await;
     world.finished_worker_row(id).await;
 
-    world.hand_off(id).await;
+    world.hand_off(id, &runner).await;
 
     world
         .assert_out_once_before_the_archive(id, &kept, billed)

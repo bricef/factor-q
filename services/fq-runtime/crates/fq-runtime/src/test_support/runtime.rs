@@ -40,6 +40,7 @@ use crate::events::Event;
 use crate::llm::GenAiClient;
 use crate::test_support::mock_anthropic::{MockAnthropicServer, MockResponse};
 use crate::test_support::nats::NatsServer;
+use crate::worker::archive_retry::NoRunner;
 use crate::worker::{ArchiveAckConsumer, ArchiveRetrySweeper, WorkerId, WorkerStore};
 
 /// Builder for [`TestRuntime`]. Defaults give you the
@@ -215,11 +216,17 @@ impl TestRuntimeBuilder {
         // exercise the recovery-from-CP-outage path. The
         // sweeper's `list_archive_pending` is a no-op when
         // nothing's terminal, so it's harmless for the
-        // happy-path scenarios.
+        // happy-path scenarios. The harness drives no runs: a
+        // scenario builds its own runner, so none stands beside
+        // the sweeper to publish what a dropped run's rows keep.
         let (retry_tx, retry_rx) = oneshot::channel();
-        let retry_sweeper =
-            ArchiveRetrySweeper::new(bus.clone(), worker_id.clone(), worker_store.clone())
-                .with_retry_interval_ms(self.archive_retry_interval_ms);
+        let retry_sweeper = ArchiveRetrySweeper::new(
+            bus.clone(),
+            worker_id.clone(),
+            worker_store.clone(),
+            Arc::new(NoRunner),
+        )
+        .with_retry_interval_ms(self.archive_retry_interval_ms);
         let retry_handle = tokio::spawn(async move {
             let _ = retry_sweeper.run(retry_rx).await;
         });

@@ -2773,9 +2773,9 @@ mod crash_dst {
         check_invocation_trace, check_invocation_trace_prefix, check_resume_trace,
         observational_trace,
     };
-    use crate::worker::ArchiveRetrySweeper;
     use crate::worker::recovery::{RecoveryCategory, categorise};
     use crate::worker::store::DispatchStatus;
+    use crate::worker::{ArchiveRetrySweeper, KeptEvents};
 
     /// What the fault-index geometry says the crash must leave.
     #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -2910,6 +2910,7 @@ mod crash_dst {
             Arc::clone(&world.sink) as Arc<dyn EventSink>,
             WorkerId::new("sim-worker").unwrap(),
             Arc::clone(&world.store),
+            Arc::clone(&world.runner) as Arc<dyn KeptEvents>,
         );
         let mut warned = HashSet::new();
         let kinds = |events: &[Event]| -> Vec<&'static str> {
@@ -3265,6 +3266,7 @@ mod crash_dst {
                 Arc::clone(&world.sink) as Arc<dyn EventSink>,
                 WorkerId::new("sim-worker").unwrap(),
                 Arc::clone(&world.store),
+                Arc::clone(&world.runner) as Arc<dyn KeptEvents>,
             );
             let mut warned = HashSet::new();
 

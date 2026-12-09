@@ -269,10 +269,20 @@ async fn the_archive_of_a_run_whose_failed_was_folded_at_boot_agrees_with_its_ro
         next.resumes().is_empty(),
         "not resumed into a second ending"
     );
-    fq_runtime::ArchiveRetrySweeper::new(bus.clone(), next.worker_id.clone(), worker_store.clone())
-        .sweep_once(&mut HashSet::new())
-        .await
-        .expect("the archive sweeper hands the row off");
+    let runner = runner_over(
+        Arc::new(bus.clone()),
+        worker_store.clone(),
+        next.worker_id.clone(),
+    );
+    fq_runtime::ArchiveRetrySweeper::new(
+        bus.clone(),
+        next.worker_id.clone(),
+        worker_store.clone(),
+        runner,
+    )
+    .sweep_once(&mut HashSet::new())
+    .await
+    .expect("the archive sweeper hands the row off");
     // The fold writes the archive record first and then moves the row, so
     // wait for the row.
     let deadline = Instant::now() + Duration::from_secs(10);

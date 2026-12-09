@@ -36,6 +36,12 @@
 //! - **a run with no row here**: one this worker never started, or one
 //!   whose finished row was handed off and deleted, or another daemon's.
 //!
+//! What the first and last leave behind, an event a live drop's step kept
+//! when its own publish failed, or one kept on the rows of the daemon that
+//! did not publish the drop, is published by that daemon's archive sweeper
+//! once the drop's fold has finished the row (`before_drop/hand_off.rs`,
+//! issue 1199).
+//!
 //! A child of `runner.rs`, as `owed_response.rs` is, so the publishing code
 //! is the resume's own.
 
@@ -165,6 +171,10 @@ fn owed_failure(llms: &[LlmDispatchRow]) -> Option<&LlmDispatchRow> {
             && row.deferred_at.is_none()
     })
 }
+
+// What the rows of a run someone else finished keep, published before the
+// archive sweeper hands the row off (issue 1199).
+mod hand_off;
 
 #[cfg(test)]
 mod tests;

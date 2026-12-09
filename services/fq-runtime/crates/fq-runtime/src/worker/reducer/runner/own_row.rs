@@ -39,10 +39,13 @@
 //!
 //! **What still goes out.** Everything the step in flight already did: a
 //! model call's `llm.response` (or `llm.failure`), with its usage and
-//! cost, and a tool's `tool.result`. No spend figure is lost. What does not
-//! go out is an ending: no `completed`, no `failed`, and no
-//! `invocation.archived` from the run, whose archive is the sweeper's to
-//! hand off from the row the drop finished.
+//! cost, and a tool's `tool.result`. No spend figure is lost: a call event
+//! whose publish fails stays on the call's row, and the archive sweeper
+//! publishes it once the run's drive has ended, before it hands the row
+//! off (`before_drop/hand_off.rs`, issue 1199). What does not go out is an
+//! ending: no `completed`, no `failed`, and no `invocation.archived` from
+//! the run, whose archive is the sweeper's to hand off from the row the
+//! drop finished.
 //!
 //! **One winner.** Every ending of a run with a row is written into the
 //! row before it is published, by a write that lands only on a row still in

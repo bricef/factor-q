@@ -340,7 +340,13 @@ $ fq invocation drop inv_abc12 --reason "stuck on flaky network"
 event the run's worker rows keep for a resume, when the dropping
 daemon holds those rows in flight and is not driving the run, and
 with the run's totals as those rows record them
-([#1169](https://github.com/bricef/factor-q/issues/1169)). The
+([#1169](https://github.com/bricef/factor-q/issues/1169)). A live
+drop, or one published by a daemon that holds none of the run's
+rows, publishes nothing first: the archive sweeper of the daemon
+that holds them publishes what they still keep once the drop's fold
+has finished the row, before the run's archive
+([#1199](https://github.com/bricef/factor-q/issues/1199); see the
+crash semantics in §5.5). The
 coordination consumer's handler records the termination request
 beside the run's outcome
 ([#1070](https://github.com/bricef/factor-q/issues/1070)): a run that had not ended
@@ -618,6 +624,18 @@ Crash semantics:
   message with the same `event_id` on the stream, and consumers
   idempotent on `event_id` (the projection's upsert) still see
   one event.
+- A row an operator's drop finished stores no ending of the
+  run's own. Before its first `invocation.archived`, and before
+  anything else of the row's, the sweeper asks the worker's
+  runner to publish what the run's WAL rows keep for the stream:
+  a call's `llm.response` or `llm.failure` whose publish failed
+  after a live drop, or before a drop another daemon handled
+  ([#1199](https://github.com/bricef/factor-q/issues/1199)).
+  They are the very events, `event_id` included, and count once
+  as above. While the runner still drives the run, the sweeper
+  leaves the row for a later pass: the step under way may yet
+  keep an event, and the archive's ack would delete the row. A
+  publish that fails ends the pass before the archive.
 - The stored event is read back through `Event::from_wire`, as
   every consumer reads the log. A stored event that this build
   cannot read, or that could not be this row's terminal event,

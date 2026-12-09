@@ -23,6 +23,16 @@
 //! consumer idempotent on `event_id` (the projection's upsert)
 //! still reads as one event.
 //!
+//! Before either, for a row someone else finished (an operator's drop,
+//! folded here), it asks the worker's runner to publish what the run's
+//! rows keep for the stream: a model call's `llm.response` or
+//! `llm.failure` whose publish failed after a live drop, or before a drop
+//! another daemon handled (issue 1199; `kept.rs`). Those are the very
+//! events, with their `event_id`s, counted once as a resume's are. It asks
+//! only before the row's first archive, and a row whose run the runner is
+//! still driving waits for the drive to end: the step under way may yet
+//! keep an event, which a row handed off and deleted would leave behind.
+//!
 //! Some rows cannot go out, and the sweeper **holds** them: it publishes
 //! nothing more of the row's own, leaves it in the store exactly as it
 //! was, and carries on to the rows behind it. A hold is one `error!` per
@@ -92,7 +102,11 @@ use super::store::{InvocationStateRow, WorkerStore};
 
 mod ending_held;
 mod holds;
+mod kept;
 pub use holds::ArchiveHolds;
+#[cfg(any(test, feature = "test-support"))]
+pub use kept::NoRunner;
+pub use kept::{HandOff, KeptEvents};
 
 /// Default cadence between sweeps (10 seconds). Pair this with
 /// the heartbeat producer's cadence — the two share the same
@@ -113,6 +127,9 @@ pub struct ArchiveRetrySweeper {
     sink: Arc<dyn EventSink>,
     worker_id: WorkerId,
     store: Arc<WorkerStore>,
+    /// The worker's runner, asked to publish what a finished run's rows
+    /// keep before the row is handed off (`kept.rs`).
+    kept: Arc<dyn KeptEvents>,
     retry_interval_ms: u64,
     warn_after_ms: i64,
     /// The rows this sweeper holds (see `report_held`), shared with the
@@ -121,8 +138,15 @@ pub struct ArchiveRetrySweeper {
 }
 
 impl ArchiveRetrySweeper {
-    pub fn new(bus: EventBus, worker_id: WorkerId, store: Arc<WorkerStore>) -> Self {
-        Self::new_with_sink(Arc::new(bus), worker_id, store)
+    /// A sweeper over this worker's store, publishing on `bus`, beside
+    /// `kept`, the runner that drives the worker's runs.
+    pub fn new(
+        bus: EventBus,
+        worker_id: WorkerId,
+        store: Arc<WorkerStore>,
+        kept: Arc<dyn KeptEvents>,
+    ) -> Self {
+        Self::new_with_sink(Arc::new(bus), worker_id, store, kept)
     }
 
     /// Construct over an arbitrary [`EventSink`] — the hermetic
@@ -131,11 +155,13 @@ impl ArchiveRetrySweeper {
         sink: Arc<dyn EventSink>,
         worker_id: WorkerId,
         store: Arc<WorkerStore>,
+        kept: Arc<dyn KeptEvents>,
     ) -> Self {
         Self {
             sink,
             worker_id,
             store,
+            kept,
             retry_interval_ms: DEFAULT_RETRY_INTERVAL_MS,
             warn_after_ms: DEFAULT_WARN_AFTER_MS,
             holds: Arc::new(ArchiveHolds::default()),
@@ -320,10 +346,12 @@ impl ArchiveRetrySweeper {
         }
     }
 
-    /// Publish what `row` still owes the bus: its stored terminal event,
-    /// while that is not stamped published, then `invocation.archived`.
-    /// `Ok(Some(reason))` when the row is held instead, `Ok(None)` when
-    /// nothing held it, and `Err` for a failure that ends the pass.
+    /// Publish what `row` still owes the bus: what its run's rows keep for
+    /// the stream, when someone else finished the row (`kept.rs`), then its
+    /// stored terminal event, while that is not stamped published, then
+    /// `invocation.archived`. `Ok(Some(reason))` when the row is held
+    /// instead, `Ok(None)` when nothing held it, the row's run still being
+    /// driven included, and `Err` for a failure that ends the pass.
     async fn republish(
         &self,
         row: &InvocationStateRow,
@@ -347,7 +375,14 @@ impl ArchiveRetrySweeper {
             Err(detail) => return Ok(Some(ArchiveHoldReason::MalformedRow { detail })),
         };
 
-        // The terminal event first, if its publish was lost (#823, #946): the
+        // What the run's rows keep, first (issue 1199): a run's call events
+        // come before its ending and its archive. None of the row's own goes
+        // out while its run is driven.
+        if !self.publish_kept(row, invocation_id).await? {
+            return Ok(None);
+        }
+
+        // The terminal event next, if its publish was lost (#823, #946): the
         // stored event itself, envelope and `event_id` included, so a copy
         // that did land carries the same `event_id` as the original.
         let owed = match row.unpublished_terminal_event() {
@@ -524,7 +559,12 @@ mod tests {
         tokio::time::sleep(Duration::from_millis(100)).await;
 
         // Run one explicit sweep — avoids waiting for the ticker.
-        let sweeper = ArchiveRetrySweeper::new(bus.clone(), worker_id.clone(), store.clone());
+        let sweeper = ArchiveRetrySweeper::new(
+            bus.clone(),
+            worker_id.clone(),
+            store.clone(),
+            Arc::new(NoRunner),
+        );
         let mut warned = HashSet::new();
         sweeper.sweep_once(&mut warned).await.unwrap();
 
@@ -592,6 +632,7 @@ mod tests {
                 Arc::clone(&sink) as Arc<dyn EventSink>,
                 WorkerId::new("sweep-worker").unwrap(),
                 Arc::clone(&store),
+                Arc::new(NoRunner),
             );
             Self {
                 _dir: dir,
@@ -860,6 +901,7 @@ mod tests {
                 Arc::clone(&sink) as Arc<dyn EventSink>,
                 WorkerId::new("sweep-worker").unwrap(),
                 Arc::clone(&store),
+                Arc::new(NoRunner),
             );
             sweeper
                 .sweep_once(&mut HashSet::new())
@@ -1111,6 +1153,7 @@ mod tests {
                 Arc::clone(&sink) as Arc<dyn EventSink>,
                 WorkerId::new("sweep-worker").unwrap(),
                 Arc::clone(&store),
+                Arc::new(NoRunner),
             );
             Self {
                 _dir: dir,
@@ -1200,6 +1243,7 @@ mod tests {
             Arc::clone(&sink) as Arc<dyn EventSink>,
             WorkerId::new("sweep-worker").unwrap(),
             Arc::clone(&world.store),
+            Arc::new(NoRunner),
         );
 
         sweeper
@@ -1241,6 +1285,7 @@ mod tests {
             Arc::clone(&sink) as Arc<dyn EventSink>,
             WorkerId::new("sweep-worker").unwrap(),
             Arc::clone(&world.store),
+            Arc::new(NoRunner),
         );
 
         let err = sweeper
@@ -1267,6 +1312,7 @@ mod tests {
                 Arc::clone(&self.sink) as Arc<dyn EventSink>,
                 WorkerId::new("sweep-worker").unwrap(),
                 Arc::clone(&self.store),
+                Arc::new(NoRunner),
             )
         }
 
@@ -1387,6 +1433,7 @@ mod tests {
             Arc::clone(&sink) as Arc<dyn EventSink>,
             WorkerId::new("sweep-worker").unwrap(),
             Arc::clone(&world.store),
+            Arc::new(NoRunner),
         );
         sweeper.sweep_once(&mut HashSet::new()).await.unwrap();
         sweeper.sweep_once(&mut HashSet::new()).await.unwrap();
@@ -1452,6 +1499,7 @@ mod tests {
                 Arc::clone(&sink) as Arc<dyn EventSink>,
                 WorkerId::new("sweep-worker").unwrap(),
                 Arc::clone(store),
+                Arc::new(NoRunner),
             )
         };
 
@@ -1536,6 +1584,7 @@ mod tests {
                 Arc::clone(&sink) as Arc<dyn EventSink>,
                 WorkerId::new("sweep-worker").unwrap(),
                 Arc::clone(&store),
+                Arc::new(NoRunner),
             );
 
             sweeper
@@ -1582,6 +1631,7 @@ mod tests {
             Arc::clone(&sink) as Arc<dyn EventSink>,
             WorkerId::new("sweep-worker").unwrap(),
             Arc::clone(&store),
+            Arc::new(NoRunner),
         );
         sweeper.sweep_once(&mut HashSet::new()).await.unwrap();
         assert_eq!(sweeper.holds().snapshot().len(), 1);
@@ -1620,6 +1670,7 @@ mod tests {
             Arc::clone(&sink) as Arc<dyn EventSink>,
             WorkerId::new("sweep-worker").unwrap(),
             Arc::clone(&world.store),
+            Arc::new(NoRunner),
         );
         assert!(ended_early.sweep_once(&mut HashSet::new()).await.is_err());
         assert_eq!(
@@ -1712,7 +1763,8 @@ mod tests {
                 .unwrap();
             store.set_archive_pending(&behind, 1_000).await.unwrap();
 
-            let sweeper = ArchiveRetrySweeper::new(bus, worker, Arc::clone(&store));
+            let sweeper =
+                ArchiveRetrySweeper::new(bus, worker, Arc::clone(&store), Arc::new(NoRunner));
             Self {
                 _server: server,
                 _dir: dir,
@@ -1850,7 +1902,8 @@ mod tests {
                 .expect("worker store"),
         );
         let worker_id = WorkerId::new("warn-test").expect("worker id");
-        let sweeper = ArchiveRetrySweeper::new(bus, worker_id, store).with_warn_after_ms(1_000);
+        let sweeper = ArchiveRetrySweeper::new(bus, worker_id, store, Arc::new(NoRunner))
+            .with_warn_after_ms(1_000);
 
         let row = terminal_row("inv-1", "agent-1", 100);
         let mut warned = HashSet::new();

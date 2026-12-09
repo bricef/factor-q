@@ -13,15 +13,19 @@
 //!
 //! The recording sink keeps every copy it is given, as the stream does once
 //! the broker's duplicate window has passed, so a copy published twice is
-//! seen. Both brokers' runs, on a real broker, are in
-//! `dropped_end_to_end.rs`.
+//! seen. The live drop and the drop another daemon handled, folded by the
+//! coordination consumer on a real broker, are in `dropped_end_to_end.rs`.
+//! The last tests here ask the runner directly, for the rows the sweeper
+//! never asks about.
 
 use std::collections::HashSet;
+
+use tokio::sync::Notify;
 
 use super::lost_failure::{World, a_world, assert_same_event, cost_of, usage};
 use super::*;
 use crate::control_plane::projection::store::ProjectionStore;
-use crate::worker::ArchiveRetrySweeper;
+use crate::worker::{ArchiveRetrySweeper, HandOff, KeptEvents};
 
 /// What the run's one call is billed for, tokens in and out.
 const BILLED: (u32, u32) = (10_000, 2_000);
@@ -90,12 +94,14 @@ async fn the_drop_is_folded(world: &World) {
     assert_eq!(marked, 1, "the drop marks the run's row");
 }
 
-/// This worker's archive sweeper, publishing through the run's sink.
+/// This worker's archive sweeper, publishing through the run's sink, beside
+/// the run's runner.
 fn the_sweeper(world: &World) -> ArchiveRetrySweeper {
     ArchiveRetrySweeper::new_with_sink(
         world.sink.clone() as Arc<dyn EventSink>,
         test_worker_id(),
         world.store.clone(),
+        world.runner.clone(),
     )
 }
 
@@ -322,4 +328,117 @@ async fn a_kept_response_too_large_for_the_broker_goes_out_without_its_parts() {
         1,
         "the row keeps its copy"
     );
+}
+
+/// A model whose one call waits until the test lets it answer.
+struct HeldCall {
+    entered: Notify,
+    release: Notify,
+}
+
+#[async_trait::async_trait]
+impl crate::llm::LlmClient for HeldCall {
+    async fn chat(
+        &self,
+        _request: crate::llm::ChatRequest,
+    ) -> Result<ChatResponse, crate::llm::LlmError> {
+        self.entered.notify_one();
+        self.release.notified().await;
+        Ok(canned("done", BILLED.0, BILLED.1))
+    }
+}
+
+/// The drop's mark lands while the runner drives the run, in its model
+/// call. The runner says the run is driven and publishes nothing: the call
+/// may yet close its row keeping its event. Once the drive has ended (the
+/// call's `llm.response` went out, and the run found its row finished),
+/// nothing is left, and the row is ready.
+#[tokio::test]
+async fn a_run_the_runner_is_driving_is_not_ready_to_hand_off() {
+    let world = a_world().await;
+    let model = HeldCall {
+        entered: Notify::new(),
+        release: Notify::new(),
+    };
+    let run = world.runner.run(
+        &world.agent,
+        &model,
+        TriggerSource::Manual,
+        None,
+        json!("go"),
+    );
+    let during = async {
+        model.entered.notified().await;
+        the_drop_is_folded(&world).await;
+        let before = world.sink.events().len();
+        let answer = world.runner.before_hand_off(world.invocation_id()).await;
+        let published = world.sink.events().len() - before;
+        model.release.notify_one();
+        (answer, published)
+    };
+    let (outcome, (answer, published)) = tokio::join!(run, during);
+    assert!(
+        matches!(answer, Ok(HandOff::Driven)),
+        "the run is driven: {answer:?}"
+    );
+    assert_eq!(published, 0, "nothing published while it is");
+    assert!(
+        matches!(outcome, Err(ExecutorError::FinishedElsewhere { .. })),
+        "the run finds its row finished: {outcome:?}"
+    );
+
+    let before = world.sink.events().len();
+    let answer = world.runner.before_hand_off(world.invocation_id()).await;
+    assert!(
+        matches!(answer, Ok(HandOff::Ready)),
+        "ready once its drive has ended: {answer:?}"
+    );
+    assert_eq!(world.sink.events().len(), before, "nothing was left");
+}
+
+/// A row still in flight is not the sweeper's: what it keeps is for a
+/// resume, or for a drop the daemon holding it publishes. Nothing goes out,
+/// and the row keeps its copy.
+#[tokio::test]
+async fn a_row_in_flight_publishes_nothing_before_a_hand_off() {
+    let world = a_world().await;
+    stopped_at_its_cost(&world, &the_outcome(), "llm_response").await;
+    let before = world.sink.events().len();
+
+    let answer = world.runner.before_hand_off(world.invocation_id()).await;
+
+    assert!(matches!(answer, Ok(HandOff::Ready)), "{answer:?}");
+    assert_eq!(world.sink.events().len(), before, "nothing published");
+    assert_eq!(
+        world
+            .store
+            .unpublished_llm_responses(&world.invocation_id().to_string())
+            .await
+            .unwrap()
+            .len(),
+        1,
+        "the row keeps its copy"
+    );
+}
+
+/// A finished row whose agent id no event can carry was written by hand.
+/// The sweeper holds such a row before it asks; asked anyway, the runner
+/// publishes nothing for it, and does not stand in the hand-off's way.
+#[tokio::test]
+async fn a_finished_row_naming_no_valid_agent_publishes_nothing() {
+    let world = a_world().await;
+    stopped_at_its_cost(&world, &the_outcome(), "llm_response").await;
+    the_drop_is_folded(&world).await;
+    let db = world.worker_db().await;
+    sqlx::query("UPDATE invocation_state SET agent_id = 'not an agent id'")
+        .execute(&db)
+        .await
+        .unwrap();
+    db.close().await;
+    let before = world.sink.events().len();
+
+    let answer = world.runner.before_hand_off(world.invocation_id()).await;
+
+    assert!(matches!(answer, Ok(HandOff::Ready)), "{answer:?}");
+    assert_eq!(world.sink.events().len(), before, "nothing published");
 }
