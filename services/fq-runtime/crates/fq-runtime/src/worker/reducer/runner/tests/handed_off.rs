@@ -517,3 +517,81 @@ async fn a_finished_row_naming_no_valid_agent_publishes_nothing() {
     assert!(matches!(answer, Ok(HandOff::Ready)), "{answer:?}");
     assert_eq!(world.sink.events().len(), before, "nothing published");
 }
+
+/// **Red before the review of PR 1213.** A live drop lands while the run is
+/// in a long model call: the drop's mark finishes the row, long past the
+/// sweeper's warning threshold here, and every pass leaves the row for the
+/// run's drive. No hand-off was tried and the control plane is fine, so no
+/// pass says the hand-off is unacknowledged (the `warned` set holds each
+/// row the sweeper said that of). Nor does the pass that hands the row off
+/// once the drive has ended: the warning counts from when the row could
+/// first be handed off, not from the drop's mark.
+#[tokio::test]
+async fn a_row_left_for_its_drive_is_not_reported_as_an_unacknowledged_hand_off() {
+    let world = a_world().await;
+    let model = HeldCall::new();
+    let sweeper = the_sweeper(&world);
+    let mut warned = HashSet::new();
+    let id = || world.invocation_id().to_string();
+    let run = world.runner.run(
+        &world.agent,
+        &model,
+        TriggerSource::Manual,
+        None,
+        json!("go"),
+    );
+    let during = async {
+        model.entered().await;
+        the_drop_is_folded(&world).await;
+        for _ in 0..2 {
+            sweeper
+                .sweep_once(&mut warned)
+                .await
+                .expect("a pass of the sweeper");
+        }
+        let row = world.store.get_invocation_state(&id()).await.unwrap();
+        model.release.notify_one();
+        row
+    };
+    let (outcome, row) = tokio::join!(run, during);
+    assert!(
+        warned.is_empty(),
+        "no pass says the hand-off of a row left for its run's drive is \
+         unacknowledged: {warned:?}"
+    );
+    assert!(
+        row.is_some_and(|row| row.archive_status.is_none()),
+        "the row is left for the run's drive, not handed off"
+    );
+    assert!(
+        matches!(outcome, Err(ExecutorError::FinishedElsewhere { .. })),
+        "the run finds its row finished: {outcome:?}"
+    );
+
+    assert_eq!(
+        a_pass_noting(&world, &sweeper, &mut warned).await,
+        ["invocation_archived"],
+        "once the drive has ended, the row is handed off"
+    );
+    assert!(
+        warned.is_empty(),
+        "the hand-off just made is not called unacknowledged: {warned:?}"
+    );
+}
+
+/// [`a_pass`], keeping the sweeper's record of the rows it warned of.
+async fn a_pass_noting(
+    world: &World,
+    sweeper: &ArchiveRetrySweeper,
+    warned: &mut HashSet<String>,
+) -> Vec<&'static str> {
+    let from = world.sink.events().len();
+    sweeper
+        .sweep_once(warned)
+        .await
+        .expect("a pass of the sweeper");
+    world.sink.events()[from..]
+        .iter()
+        .map(|event| event.payload.event_type())
+        .collect()
+}
