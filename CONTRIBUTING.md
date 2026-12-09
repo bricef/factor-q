@@ -175,6 +175,8 @@ daemon; after changing the Dockerfile, build them and run
   just quality                # all of the below, fail-fast, timed
   just check-pins             # hand-copied tool and broker versions match their pins
   just test-check-pins        # how check-pins reads a workflow's toolchain step
+  just lint-workflows         # actions pinned to a commit; no write two jobs inherit; no cache in a release
+  just test-lint-workflows    # what lint-workflows passes and fails
   just check-assets           # vendored dashboard assets match their checksums
   just check-schema-versions  # the watcher reads every event schema version
   just lint-sources           # the include! ban (see AGENTS.md)

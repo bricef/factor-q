@@ -102,6 +102,8 @@ jobs:
   # them here also compiles the workspace for clippy once rather than per suite.
   #
   # Needs neither NATS nor Node — nothing here runs a test that wants a broker.
+  # It also audits these workflows (`just lint-workflows`, zizmor, #1190), so
+  # an action pinned by tag rather than commit fails here.
   #
   # Deliberately NOT path-filtered. It is the job that says whether the tree is
   # clean, and a size baseline can be edited without touching any .rs file,

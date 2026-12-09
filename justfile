@@ -695,6 +695,77 @@ check-pins:
 test-check-pins:
     python3 -m unittest discover -s scripts/tests -p 'test_check_pins.py'
 
+# The workflow gate's auditor (#1190), pinned like the broker: a prebuilt
+# binary checked against .zizmor-checksums before it is unpacked into
+# .tools/. Bump the version and regenerate the checksums together (the
+# file's header says how).
+zizmor_version := "1.33.1"
+zizmor_bin := justfile_directory() / ".tools" / "zizmor"
+
+# Idempotent: re-running with the pinned version installed is a no-op, so
+# the gates below depend on it and CI needs no step of its own.
+# Install the pinned zizmor into .tools/ (see zizmor_version).
+install-zizmor:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    want="{{zizmor_version}}"
+    if [ -x "{{zizmor_bin}}" ] && [ "$("{{zizmor_bin}}" --version 2>/dev/null)" = "zizmor ${want}" ]; then
+        echo "zizmor ${want} already installed ({{zizmor_bin}})"
+        exit 0
+    fi
+    case "$(uname -s)-$(uname -m)" in
+        Linux-x86_64)   plat=x86_64-unknown-linux-gnu  ;;
+        Linux-aarch64)  plat=aarch64-unknown-linux-gnu ;;
+        Darwin-x86_64)  plat=x86_64-apple-darwin       ;;
+        Darwin-arm64)   plat=aarch64-apple-darwin      ;;
+        *) echo "no zizmor build mapped for $(uname -s)-$(uname -m)" >&2; exit 1 ;;
+    esac
+    file="zizmor-${plat}.tar.gz"
+    expected="$(awk -v f="v${want}/${file}" '$2 == f {print $1}' "{{justfile_directory()}}/.zizmor-checksums")"
+    if [ -z "$expected" ]; then
+        echo "no pinned checksum for v${want}/${file} in .zizmor-checksums — regenerate it alongside zizmor_version (see its header)" >&2
+        exit 1
+    fi
+    tmp="$(mktemp -d)"
+    trap 'rm -rf "$tmp"' EXIT
+    url="https://github.com/zizmorcore/zizmor/releases/download/v${want}/${file}"
+    echo "fetching ${url}"
+    curl -sfL "$url" -o "$tmp/zizmor.tgz"
+    if command -v sha256sum >/dev/null 2>&1; then
+        actual="$(sha256sum "$tmp/zizmor.tgz" | awk '{print $1}')"
+    else
+        actual="$(shasum -a 256 "$tmp/zizmor.tgz" | awk '{print $1}')"
+    fi
+    if [ "$actual" != "$expected" ]; then
+        echo "checksum mismatch for ${url}" >&2
+        echo "  expected ${expected}" >&2
+        echo "  got      ${actual}" >&2
+        exit 1
+    fi
+    tar -xzf "$tmp/zizmor.tgz" -C "$tmp" zizmor
+    mkdir -p "$(dirname "{{zizmor_bin}}")"
+    mv -f "$tmp/zizmor" "{{zizmor_bin}}"
+    "{{zizmor_bin}}" --version
+
+# zizmor over .github/, failing on its unpinned-uses, excessive-permissions
+# and cache-poisoning audits — the findings #1184 and #1190 cleared, which
+# nothing else kept cleared — plus the script's own check for
+# actions/cache(/restore) in a workflow a tag push runs, which zizmor misses.
+# excessive-permissions catches a workflow-level write two or more jobs
+# inherit and a job's own `write-all`, not a job's named write nor a
+# single-job workflow's grant (scripts/lint-workflows.py says exactly what
+# each catches, and why its other audits are not gated).
+# Fail on an unpinned action, an inherited write grant or a cached release.
+lint-workflows: install-zizmor
+    FQ_ZIZMOR="{{zizmor_bin}}" python3 scripts/lint-workflows.py
+
+# The gate against scratch .github/ trees: what passes, what fails, and
+# that no ignore comment, zizmor.yml or missing binary turns it green.
+# Stdlib unittest, a phase of `just quality`.
+# Run lint-workflows.py's own tests.
+test-lint-workflows: install-zizmor
+    FQ_ZIZMOR="{{zizmor_bin}}" python3 -m unittest discover -s scripts/tests -p 'test_lint_workflows.py'
+
 # Verify vendored dashboard assets against their recorded upstream checksums.
 check-assets:
     #!/usr/bin/env bash
@@ -889,6 +960,8 @@ quality:
     ci_timing_init
     run_phase "check-pins"   just check-pins
     run_phase "test-check-pins" just test-check-pins
+    run_phase "lint-workflows" just lint-workflows
+    run_phase "test-lint-workflows" just test-lint-workflows
     run_phase "check-assets" just check-assets
     run_phase "check-schema-versions" just check-schema-versions
     run_phase "lint-sources" just lint-sources
@@ -998,7 +1071,8 @@ run: infra-up build-runtime
     cargo run --quiet --manifest-path {{justfile_directory()}}/Cargo.toml --bin fqd --
 
 # Deliberately spares .tools/ (pinned tooling, not a build product — see
-# .gitignore; `just install-nats` reprovisions it anyway) and .ci-timings
+# .gitignore; `just install-nats` and `just install-zizmor` reprovision it
+# anyway) and .ci-timings
 # (the only record of where a killed CI run spent its time, #223).
 # Remove all build artefacts: the workspace target dir, Go adapter binaries, dist/, TLC scratch.
 clean:
