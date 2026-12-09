@@ -43,3 +43,15 @@ func TestVersionNamesTheReleaseAndTheCommit(t *testing.T) {
 		t.Fatalf("--version printed %q, want \"fq-cron <version> (<commit> <target>)\"", out)
 	}
 }
+
+// What `just build-cron` stamps is what --version prints: the release
+// version and the target triple, around the commit.
+func TestVersionPrintsTheStampedReleaseAndTarget(t *testing.T) {
+	savedVersion, savedTarget := releaseVersion, buildTarget
+	defer func() { releaseVersion, buildTarget = savedVersion, savedTarget }()
+	releaseVersion, buildTarget = "1.2.3", "x86_64-unknown-linux-musl"
+	want := "fq-cron 1.2.3 (" + buildVersion() + " x86_64-unknown-linux-musl)"
+	if got := versionLine(); got != want {
+		t.Fatalf("versionLine() = %q, want %q", got, want)
+	}
+}

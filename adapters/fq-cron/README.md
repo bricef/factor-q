@@ -28,7 +28,7 @@ NATS.
 | `--reload-settle` | `FQCRON_RELOAD_SETTLE` | `250ms` — quiet period a changed config file must hold before it is reloaded |
 | `--removal-confirm` | `FQCRON_REMOVAL_CONFIRM` | `1m` — how long a job dropped by a reload keeps its fire state before it is deleted |
 | `--probe` | — | asks the running scheduler's `/healthz` and exits 0 on healthy — the container's `HEALTHCHECK`; needs no config |
-| `--version` | — | prints `fq-cron <commit>` and exits; needs no config |
+| `--version` | — | prints `fq-cron <version> (<commit> <target>)`, as `fq` does, and exits; needs no config. `just build-cron` stamps the release version and the target triple; a plain `go build` prints `unknown` and GOOS/GOARCH |
 
 `/healthz` answers 200 while the NATS connection is up, 503 otherwise.
 The scheduler loop is not age-checked: between fires it sleeps for as

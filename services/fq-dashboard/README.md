@@ -170,7 +170,8 @@ login prompt every launch. `just dashboard-icon` regenerates the set.
 
 ## Build skew
 
-`fq-dashboard --version` prints this build's git SHA. If the daemon that
+`fq-dashboard --version` prints this build's release version, git SHA
+and target, as `fq` does: `fq-dashboard 0.1.0 (<sha> <target>)`. If the daemon that
 `control.status` describes came from a different build, every page
 carries a **"⚠ build skew"** banner naming both SHAs (#168).
 

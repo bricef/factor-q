@@ -8,6 +8,7 @@ import (
 	"net"
 	"os"
 	"os/signal"
+	"runtime"
 	"runtime/debug"
 	"strconv"
 	"strings"
@@ -53,10 +54,31 @@ func buildVersion() string {
 	return rev
 }
 
+// releaseVersion and buildTarget are stamped by `just build-watcher`
+// (`-ldflags -X`): the workspace's release version and the Rust target
+// triple the binary was built for, so --version reads as fq's does. A
+// plain `go build` leaves the version "unknown" and names the target by
+// GOOS/GOARCH.
+var (
+	releaseVersion = "unknown"
+	buildTarget    = ""
+)
+
+// versionLine is what --version prints: "github-watcher <version>
+// (<commit> <target>)", the form fq and fqd use, so a bundle or an image
+// says which release it holds as well as which commit (#1185).
+func versionLine() string {
+	target := buildTarget
+	if target == "" {
+		target = runtime.GOOS + "/" + runtime.GOARCH
+	}
+	return fmt.Sprintf("github-watcher %s (%s %s)", releaseVersion, buildVersion(), target)
+}
+
 func run(args []string) error {
 	for _, a := range args {
 		if a == "-version" || a == "--version" {
-			fmt.Println("github-watcher", buildVersion())
+			fmt.Println(versionLine())
 			return nil
 		}
 		// The container's HEALTHCHECK: ask the running process, from the

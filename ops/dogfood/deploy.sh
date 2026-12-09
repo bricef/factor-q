@@ -397,9 +397,11 @@ DEPLOY_CMD="docker compose run --rm ops deploy"   # how a human spells this scri
 rollback_hint() { if [ -n "$CURRENT" ] && [ "$CURRENT" != "$SHA" ]; then echo "Roll back: $DEPLOY_CMD $CURRENT"; else echo "Roll back: $DEPLOY_CMD <an earlier sha — docker images $REPO/fq-dogfood>"; fi; }
 
 # The embedded-SHA readers, on an image rather than a file: the binary is
-# run through its entrypoint with --version. fqd prints
-# "fqd <semver> (<sha> <target>)"; the Go adapters and the dashboard print
-# "<name> <sha>". A "-dirty" suffix names an unclean build tree.
+# run through its entrypoint with --version. Every binary prints
+# "<name> <semver> (<sha> <target>)" (#1185); the ops image, which holds
+# no binary, prints "fq-ops <sha>", and so did the Go adapters and the
+# dashboard in builds from before #1185, which a rollback can still meet.
+# A "-dirty" suffix names an unclean build tree.
 version_sha() {  # $1 = image ref
     local out
     out="$(docker run --rm "$1" --version 2>/dev/null)" || return 1

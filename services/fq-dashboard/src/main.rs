@@ -49,16 +49,17 @@ use pages::{
 };
 
 /// This build's git SHA (stamped by build.rs). Compared against the
-/// daemon's build, which `control.status` carries, and printed by
-/// `--version` as `fq-dashboard <sha>` (watcher-style) so deploy.sh
-/// can verify bundle coherence.
+/// daemon's build, which `control.status` carries. `--version` prints
+/// it as `fq` does, `fq-dashboard <semver> (<sha> <target>)`, so
+/// deploy.sh can verify bundle coherence and a release says which
+/// release it is (#1185).
 const OWN_SHA: &str = env!("FQ_GIT_SHA");
 
 #[derive(Parser)]
 #[command(
     name = "fq-dashboard",
     about = "factor-q operator dashboard (read-only)",
-    version = OWN_SHA
+    version = env!("FQ_VERSION_LONG")
 )]
 struct Args {
     #[command(subcommand)]
