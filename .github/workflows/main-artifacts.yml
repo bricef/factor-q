@@ -5,7 +5,8 @@ name: Main artifacts
 #
 #   1. The checksummed, SHA-stamped tarball (fq, fqd, fq-dashboard, fq-cas,
 #      github-watcher, fq-cron) to the rolling `main-latest` pre-release —
-#      `package-main` / `publish-main` in the root justfile. The
+#      `package` / `publish-main` in the root justfile — the same bundle
+#      a tagged release ships (#1185). The
 #      binary-only channel for hosts that are not containerised; it holds
 #      only the newest build.
 #   2. The container images (fq-runtime, fq-dogfood, github-watcher,
@@ -66,7 +67,7 @@ jobs:
           CC_x86_64_unknown_linux_musl: musl-gcc
       - run: just build-watcher x86_64-unknown-linux-musl
       - run: just build-cron x86_64-unknown-linux-musl
-      - run: just package-main x86_64-unknown-linux-musl
+      - run: just package x86_64-unknown-linux-musl
       - run: just publish-main "${GITHUB_SHA}"
         env:
           GH_TOKEN: ${{ github.token }}

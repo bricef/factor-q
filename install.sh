@@ -1,7 +1,8 @@
 #!/bin/sh
 # factor-q installer. Detects your platform, downloads the matching release
-# bundle from GitHub (a single archive with the fq, fqd and fq-cas binaries),
-# verifies its checksum, and installs them.
+# bundle from GitHub (a single archive with every factor-q binary: fq, fqd,
+# fq-cas, fq-dashboard, github-watcher and fq-cron), verifies its checksum,
+# and installs them.
 #
 #   curl -fsSL https://raw.githubusercontent.com/bricef/factor-q/main/install.sh | sh
 #
@@ -19,6 +20,10 @@
 set -eu
 
 REPO="bricef/factor-q"
+# What a release bundle holds — `bundle_bins` in the justfile, the list
+# `just package` packages (#1185). scripts/tests/test_release_bundle.py
+# holds both to the same six.
+BINARIES="fq fqd fq-cas fq-dashboard github-watcher fq-cron"
 INSTALL_DIR="${FQ_INSTALL_DIR:-$HOME/.local/bin}"
 DEFAULT_RELEASE_BASE="https://github.com/$REPO/releases/download"
 RELEASE_BASE="${FQ_RELEASE_BASE:-$DEFAULT_RELEASE_BASE}"
@@ -109,14 +114,14 @@ echo "  checksum ok"
 
 tar -xzf "$tmp/bundle.tar.gz" -C "$tmp"
 
-# All three or nothing: checked before the install loop so a bundle
-# missing one binary never leaves the others half-installed.
-for bin in fq fqd fq-cas; do
+# All or nothing: checked before the install loop so a bundle missing
+# one binary never leaves the others half-installed.
+for bin in $BINARIES; do
     [ -f "$tmp/${bin}" ] || err "archive did not contain the ${bin} binary — nothing was installed"
 done
 
 mkdir -p "$INSTALL_DIR"
-for bin in fq fqd fq-cas; do
+for bin in $BINARIES; do
     if ! install -m 0755 "$tmp/${bin}" "$INSTALL_DIR/${bin}" 2>/dev/null; then
         cp "$tmp/${bin}" "$INSTALL_DIR/${bin}"
         chmod 0755 "$INSTALL_DIR/${bin}"
@@ -134,3 +139,5 @@ esac
 echo "Run 'fq version' to verify, then 'fq init' to start a project."
 echo "('fqd' is the daemon — 'fq' is a client and cannot start one.)"
 echo "(fq-cas is the content-addressed storage CLI: 'fq-cas --help'.)"
+echo "(fq-dashboard is the read-only operator dashboard; github-watcher and fq-cron"
+echo " are the trigger adapters. Each has a README in the repository.)"

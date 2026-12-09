@@ -56,6 +56,13 @@ jobs:
       # run left in target/ feed a release (zizmor's cache-poisoning). A
       # release compiles from the lockfile alone, and takes the minutes
       # that costs.
+      # The Go adapters are in the bundle too (#1185), built with the Go
+      # their go.mod pins. setup-go caches modules and builds by default;
+      # `cache: false`, for the same reason as above.
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: adapters/github-watcher/go.mod
+          cache: false
       - uses: extractions/setup-just@53165ef7e734c5c07cb06b3c8e7b647c5aa16db3 # v4.0.0
       # musl needs its C toolchain for the bundled SQLite.
       - if: contains(matrix.target, 'linux-musl')
@@ -66,6 +73,10 @@ jobs:
           # and is ignored by the darwin build.
           CC_x86_64_unknown_linux_musl: musl-gcc
           CC_aarch64_unknown_linux_musl: musl-gcc
+      - run: just build-watcher ${{ matrix.target }}
+      - run: just build-cron ${{ matrix.target }}
+      # Every binary factor-q deploys: fq, fqd, fq-cas, fq-dashboard and
+      # the two adapters (`bundle_bins` in the justfile).
       - run: just package ${{ matrix.target }}
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
